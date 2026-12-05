@@ -1,0 +1,140 @@
+---
+name: home-assistant-mqtt-discovery
+description: Use when building or reviewing MQTT payloads and topics for Home Assistant autodiscovery (discovery configs, device blocks, availability/LWT, device_class/state_class, shared-state-topic pattern). Source of truth for internal/homeassistant.
+---
+
+# Home Assistant MQTT autodiscovery
+
+Home Assistant (HA) can create entities automatically from **retained** MQTT
+"discovery" config messages. This skill captures the rules this project
+follows.
+
+## Topic structure
+
+Per-entity discovery topic:
+
+```
+<discovery_prefix>/<component>/<node_id>/<object_id>/config
+```
+
+- `discovery_prefix` — default `homeassistant`.
+- `component` — `sensor`, `binary_sensor`, `number`, `select`, `switch`, etc.
+- We use `<discovery_prefix>/<component>/<serial>_<key>/config` (object_id
+  only form), where `<serial>` identifies the device.
+- Publish **retained, QoS 1** so HA rebuilds entities after a broker restart
+  with no producer restart. An empty retained payload on the same topic
+  **deletes** the entity.
+
+## Shared state topic pattern (preferred)
+
+Instead of one topic per value, publish **one retained JSON document** per
+device and point every entity at it with a `value_template`:
+
+```json
+{ "state_topic": "ecoflow-stream/<serial>/state",
+  "value_template": "{{ value_json.battery_soc }}" }
+```
+
+Benefits: fewer topics, atomic multi-value updates, one retained message to
+restore full state. Booleans render via
+`{{ 'ON' if value_json.battery_charging else 'OFF' }}` with `payload_on: ON` /
+`payload_off: OFF`.
+
+## The `~` base-topic abbreviation
+
+Set `~` once and reference it with a leading `~`:
+
+```json
+{ "~": "ecoflow-stream/<serial>",
+  "state_topic": "~/state",
+  "availability_topic": "~/availability" }
+```
+
+## Shared device block
+
+Give every entity the **same** `device` block so HA groups them under one
+device:
+
+```json
+{ "device": {
+    "identifiers": ["<serial>"],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC",
+    "name": "EcoFlow STREAM" } }
+```
+
+`unique_id` = `<serial>_<key>` (stable, unique) — required for the entity to
+be editable in the HA UI, and deliberately serial-scoped so a rename never
+orphans the registry row. **Entity ids come from a separate prefix**
+(`HA_OBJECT_ID_PREFIX`, default `ecoflow_stream`): publish `object_id` =
+`<prefix>_<key>` **and** `default_entity_id` = `<component>.<prefix>_<key>`,
+so HA assigns `sensor.ecoflow_stream_battery_soc`. Current cores read
+`default_entity_id` and ignore a payload `object_id`; older cores read only
+`object_id`; emitting both is safe because the MQTT platform discovery schemas
+drop unknown keys (`extra=vol.REMOVE_EXTRA`).
+
+## Availability (LWT)
+
+- Set a **Last Will** on `~/availability` = `offline`, retained.
+- Publish `online` (retained) after connect.
+- On graceful stop, publish `offline` (retained) **explicitly**, then
+  disconnect.
+- Every entity sets `availability_topic: ~/availability`,
+  `payload_available: online`, `payload_not_available: offline`. All entities
+  go unavailable together on disconnect.
+- Distinguish MQTT availability from device reachability: if reading the
+  device fails, values go stale — consider a separate "last update" timestamp
+  entity rather than flapping availability on every failed read.
+
+## device_class / state_class cheatsheet
+
+- **Power** (W): `device_class: power`, `state_class: measurement`. Where
+  power is **signed**, the sign encodes direction (e.g. battery charge versus
+  discharge) — expose the signed value, don't split into two entities.
+- **Energy** (kWh): `device_class: energy`. A lifetime counter that never
+  resets → `state_class: total` without `last_reset`. A counter that only goes
+  up and restarts from 0, such as a **daily** counter that resets at midnight
+  → `state_class: total_increasing`; HA takes the drop as a new meter cycle.
+  Use `total` with `last_reset` (`last_reset_value_template` in MQTT) only for
+  a value that can also go down and resets at known moments.
+- **Voltage / current / temperature / frequency**: matching `device_class`
+  (`voltage`, `current`, `temperature`, `frequency`),
+  `state_class: measurement`.
+- **Battery SOC / SOH** (%): `device_class: battery`,
+  `state_class: measurement`.
+- **Duration** (seconds): `device_class: duration`,
+  `unit_of_measurement: s`. A point in time is a `timestamp` sensor (RFC3339
+  string, no unit).
+- **binary_sensor**: e.g. `battery_charging`; `problem` from a status value.
+- **Controls**: a settable value as `number` (with `min`, `max`, `step`,
+  `unit_of_measurement`, e.g. a percentage with min 0, max 100); a mode as
+  `select` or `switch`. Each control write goes through a read-before-write
+  guard: read the current value and skip the write when it already matches.
+- `entity_category: diagnostic` demotes non-primary entities (e.g. battery
+  SOH, last-updated) out of the main area.
+
+## Common abbreviations (optional, compact payloads)
+
+`~`, `stat_t` (state_topic), `avty_t` (availability_topic), `json_attr_t`
+(json_attributes_topic), `dev` (device), `uniq_id`, `obj_id`, `name`,
+`dev_cla` (device_class), `stat_cla` (state_class), `unit_of_meas`, `val_tpl`
+(value_template), `ent_cat` (entity_category), `pl_on`/`pl_off`,
+`pl_avail`/`pl_not_avail`. Full keys are equally valid; don't mix
+half-and-half within a payload confusingly.
+
+## Pitfalls
+
+- Forgetting `retain=true` → entities vanish after a broker restart.
+- `total` without `last_reset` on a **daily** counter that resets at midnight
+  → HA records the midnight drop as negative energy; use `total_increasing`.
+- Splitting a signed power value into **two independently sourced** entities
+  → they can disagree; publish one signed value. Deriving unsigned
+  `battery_charge_power` / `battery_discharge_power` as
+  `max(±battery_power, 0)` *from* that one signed value is not the same thing
+  and is fine — HA's Riemann-sum integration helper needs unsigned inputs —
+  as long as the signed sensor stays the source of truth.
+- Reusing a `unique_id` across entities → HA rejects/merges them.
+- Not setting `availability_topic` on entities → they never show
+  "unavailable".
+- Changing a discovery topic's `<object_id>` orphans the old retained config
+  (publish an empty payload to the old topic to clean it up).

@@ -1,0 +1,22 @@
+# Go
+/bin/
+/dist/
+*.out
+*.test
+coverage.out
+
+# Env
+.env
+.env.*
+!.env.dist
+
+# Editor/OS
+.DS_Store
+.idea/
+*.swp
+
+# Agent scratch
+.claude/settings.local.json
+.claude/worktrees/
+.claude/scheduled_tasks.lock
+.superpowers/
