@@ -33,7 +33,7 @@ this file in the same change as the behaviour.
 - **REQ-SC-13** Nothing below `main` reads the process arguments, environment, standard streams or `.env`: `Run` and `RunWith` take args, a getenv function and stdout/stderr writers, and `Hooks` (`MockWords`, `MockOptions`, `OnMock`) lets tests replace the mock device's words and options. → `internal/cmd/root.go`
 - **REQ-SC-14** Run bare, the root command prints its help listing `capture`; an unknown positional argument is an error; cobra prints no usage or error itself. → `internal/cmd/root.go`
 - **REQ-SC-15** Every push to `master` re-runs the reusable checks workflow and, only if it passes, runs release-please (pinned by commit SHA, `contents: write` and `pull-requests: write` on that job alone) to maintain the Release PR and cut the tag and GitHub Release; runs on the same ref queue and are never cancelled, and nothing is built or published. → `.github/workflows/release.yml`
-- **REQ-SC-16** release-please uses the `go` release type for the repository root, starts from version `0.0.0`, and bumps the minor version for breaking changes while below `1.0.0`. → `release-please-config.json`
+- **REQ-SC-16** release-please uses the `go` release type for the repository root, makes `0.1.0` the first release, bumps the minor version for breaking changes while below `1.0.0`, and titles its Release PR `build: release <version>`. → `release-please-config.json`
 
 ## CF — Configuration
 
