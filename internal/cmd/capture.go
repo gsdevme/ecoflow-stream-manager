@@ -33,10 +33,26 @@ type captureFlags struct {
 	probeConnections bool
 }
 
+// captureCommand holds what the capture subcommand needs when it runs: where
+// its configuration comes from, the test hooks, and the flags cobra parses
+// into it before RunE is called.
+type captureCommand struct {
+	getenv func(string) string
+	hooks  Hooks
+	flags  captureFlags
+}
+
+// runE is the capture command's RunE. It hands the parsed flags and the
+// command's context and writers to runCapture.
+func (cc *captureCommand) runE(c *cobra.Command, _ []string) error {
+	return runCapture(c.Context(), cc.getenv, c.OutOrStdout(), c.ErrOrStderr(), cc.flags, cc.hooks)
+}
+
 // newCaptureCommand returns the capture subcommand. getenv supplies the
 // configuration and hooks the mock device.
 func newCaptureCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
-	var fl captureFlags
+	cc := &captureCommand{getenv: getenv, hooks: hooks}
+	fl := &cc.flags
 	c := &cobra.Command{
 		Use:   "capture",
 		Short: "Read every documented register once and write a redacted fixture",
@@ -46,9 +62,7 @@ then writes a redacted JSON fixture to --out and a summary to stdout.
 In MODE=mock it reads a synthetic device on loopback. Reading the real
 device needs both MODE=live and the --live flag.`,
 		Args: cobra.NoArgs,
-		RunE: func(c *cobra.Command, _ []string) error {
-			return runCapture(c.Context(), getenv, c.OutOrStdout(), c.ErrOrStderr(), fl, hooks)
-		},
+		RunE: cc.runE,
 	}
 	f := c.Flags()
 	f.StringVar(&fl.out, "out", "", "fixture file to write (required); its directory must exist")
