@@ -1,8 +1,9 @@
 # ecoflow-stream-manager
 
-A Go daemon that bridges an EcoFlow STREAM system (the Stream AC 5000) to MQTT
-with Home Assistant autodiscovery. It talks to the device over local Modbus
-TCP only, never the EcoFlow cloud.
+A Go daemon that will bridge an EcoFlow STREAM system (the Stream AC 5000) to
+MQTT with Home Assistant autodiscovery. Today it is a read-only capture tool
+that reads the device's register map. It talks to the device over local
+Modbus TCP only, never the EcoFlow cloud.
 
 ## Make targets
 
@@ -25,4 +26,36 @@ Configuration comes from environment variables, listed with their defaults in
 - `MODE=live` talks to the real device at `DEVICE_HOST` and also needs the
   `--live` flag on the same invocation. Only the owner runs live.
 
-The `capture` command will be documented in `docs/specs/02-capture.md`.
+## Capture
+
+`capture` reads every documented register once, read-only, and writes a
+redacted JSON fixture plus a summary on stdout. It is how the register map is
+confirmed against the real device. The procedure, fixture format and
+redaction are in [`docs/specs/02-capture.md`](docs/specs/02-capture.md).
+
+In mock mode it reads a synthetic device on loopback, so anyone can run it:
+
+```sh
+make build
+MODE=mock ./bin/ecoflow-stream-manager capture --out /tmp/stream-capture.json
+```
+
+`MODE=mock` on the command line wins over any `.env`, since `.env` never
+overrides a variable that is already set.
+
+Reading the real device is for the owner only. From the repo root, with
+`.env` holding `MODE=live` and `DEVICE_HOST`:
+
+```
+! make build && ./bin/ecoflow-stream-manager capture --live --out internal/stream/testdata/ac5000-capture.json
+```
+
+## Specs
+
+- [`docs/specs/00-overview.md`](docs/specs/00-overview.md): what exists and
+  what does not yet.
+- [`docs/specs/01-register-map.md`](docs/specs/01-register-map.md): the 94
+  documented registers, protocol facts, sources and open questions.
+- [`docs/specs/02-capture.md`](docs/specs/02-capture.md): the capture command.
+- [`docs/specs/REQUIREMENTS.md`](docs/specs/REQUIREMENTS.md): requirement IDs
+  with pointers to the code.
