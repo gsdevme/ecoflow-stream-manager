@@ -308,8 +308,9 @@ A Modbus TCP server for tests, e2e and mock mode.
   until the capture; the spec says so.
 - Any other function code: exception 01, and the attempt is counted so tests
   can assert no write was ever sent.
-- Options for tests: inject a delay, drop the connection, return a wrong
-  transaction ID.
+- Options for tests: inject a delay, drop the connection (the client's
+  handling of a wrong transaction ID is tested against a scripted fake in
+  `internal/modbus` instead).
 - The synthetic fixture models the owner's installation — one standalone
   AC 5000, master, one pack, about 5,024 Wh, zero PV — with made-up serials,
   clearly labelled synthetic. Pack 2 and pack 3 registers hold zero and empty
