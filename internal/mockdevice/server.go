@@ -1,0 +1,348 @@
+// Package mockdevice is a loopback Modbus TCP server that stands in for the
+// STREAM device in tests, end-to-end tests and MODE=mock.
+//
+// It is backed by a map of register address to word. Function 03 returns
+// the words when every address in the requested range is in the map and
+// exception 02 otherwise; write-only registers, such as the heartbeat, are
+// never in the map. That gap behaviour models community reports about the
+// real device and is unconfirmed until the owner's capture. Any other
+// function code is answered with exception 01 and counted, never acted on,
+// so tests can prove that nothing but function 03 was sent.
+//
+// The server listens on 127.0.0.1 only. Options inject the failures tests
+// need: a delay, a dropped connection, an exception at an address and a
+// limit on concurrent connections.
+package mockdevice
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
+)
+
+const (
+	funcReadHolding uint8 = 0x03
+	exceptionBit    uint8 = 0x80
+	maxReadCount          = 125
+
+	excIllegalFunction uint8 = 0x01
+	excIllegalAddress  uint8 = 0x02
+	excIllegalValue    uint8 = 0x03
+
+	mbapLen = 7
+	// minFrameLength and maxFrameLength bound the MBAP length field: the
+	// unit ID plus a PDU of 1 to 253 bytes.
+	minFrameLength = 2
+	maxFrameLength = 254
+)
+
+// Server is a mock Modbus TCP device. Configure it with New or FromFixture,
+// call Start, and Close it when done. Its methods are safe for concurrent
+// use.
+type Server struct {
+	words     map[uint16]uint16
+	delay     time.Duration
+	dropAfter int
+	failAt    map[uint16]uint8
+	maxConns  int
+
+	done chan struct{}
+	wg   sync.WaitGroup
+
+	mu          sync.Mutex
+	ln          net.Listener
+	started     bool
+	closed      bool
+	conns       map[net.Conn]struct{}
+	connections int
+	requests    int
+	dropped     bool
+	functions   map[uint8]int
+}
+
+// Option configures a Server.
+type Option func(*Server)
+
+// WithDelay makes the server wait d before every response. Close interrupts
+// the wait.
+func WithDelay(d time.Duration) Option {
+	return func(s *Server) { s.delay = d }
+}
+
+// WithDropAfter makes the server answer the first n requests it receives,
+// counted across all connections, then close the connection that sends
+// request n+1 without answering it. The drop happens once; later requests on
+// new connections are answered. A negative n disables the drop.
+func WithDropAfter(n int) Option {
+	return func(s *Server) { s.dropAfter = n }
+}
+
+// WithFailAddress makes any function 03 read whose range covers addr fail
+// with exception code. It may be given more than once.
+func WithFailAddress(addr uint16, code uint8) Option {
+	return func(s *Server) { s.failAt[addr] = code }
+}
+
+// WithMaxConnections makes the server close, without reading from it, any
+// connection that arrives while n are already open. Zero or negative means
+// no limit.
+func WithMaxConnections(n int) Option {
+	return func(s *Server) { s.maxConns = n }
+}
+
+// New returns a Server that serves a copy of words, keyed by wire address.
+// Addresses of write-only registers are removed from the copy. The server is
+// not listening until Start.
+func New(words map[uint16]uint16, opts ...Option) *Server {
+	s := &Server{
+		words:     maps.Clone(words),
+		dropAfter: -1,
+		failAt:    make(map[uint16]uint8),
+		done:      make(chan struct{}),
+		conns:     make(map[net.Conn]struct{}),
+		functions: make(map[uint8]int),
+	}
+	if s.words == nil {
+		s.words = make(map[uint16]uint16)
+	}
+	for r := range stream.All() {
+		if r.Access != stream.WriteOnly {
+			continue
+		}
+		for i := range r.Words {
+			delete(s.words, stream.WireAddress(r)+i)
+		}
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// FromFixture returns a Server that serves the words of every successful
+// register read in f. A nil fixture serves nothing.
+func FromFixture(f *stream.Fixture, opts ...Option) *Server {
+	var words map[uint16]uint16
+	if f != nil {
+		words = f.WordMap()
+	}
+	return New(words, opts...)
+}
+
+// Start listens on 127.0.0.1 at a free port and serves connections in the
+// background until Close. It returns the host:port to dial. Start may be
+// called once, and not after Close.
+func (s *Server) Start() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", errors.New("mockdevice: server closed")
+	}
+	if s.started {
+		return "", errors.New("mockdevice: server already started")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("mockdevice: listen: %w", err)
+	}
+	s.ln = ln
+	s.started = true
+	s.wg.Go(s.accept)
+	return ln.Addr().String(), nil
+}
+
+// Close stops accepting connections, closes every open connection and
+// returns once every goroutine the server started has exited. It is safe to
+// call more than once and before Start.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	close(s.done)
+	var err error
+	if s.ln != nil {
+		err = s.ln.Close()
+	}
+	for c := range s.conns {
+		_ = c.Close()
+	}
+	s.mu.Unlock()
+
+	s.wg.Wait()
+	return err
+}
+
+// FunctionCounts returns how many requests the server has received with
+// each function code, including requests it refused or dropped.
+func (s *Server) FunctionCounts() map[uint8]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.functions)
+}
+
+// Connections returns how many connections the server has accepted in
+// total, including those closed by WithMaxConnections.
+func (s *Server) Connections() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connections
+}
+
+// accept accepts connections until the listener is closed, handing each one
+// to its own goroutine.
+func (s *Server) accept() {
+	for {
+		conn, err := s.ln.Accept()
+		if err != nil {
+			return
+		}
+		if !s.track(conn) {
+			_ = conn.Close()
+			continue
+		}
+		s.wg.Go(func() {
+			defer s.untrack(conn)
+			s.serve(conn)
+		})
+	}
+}
+
+// track counts conn and records it as open, unless the server is closed or
+// at its connection limit. It returns whether conn should be served.
+func (s *Server) track(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connections++
+	if s.closed || (s.maxConns > 0 && len(s.conns) >= s.maxConns) {
+		return false
+	}
+	s.conns[conn] = struct{}{}
+	return true
+}
+
+// untrack closes conn and forgets it.
+func (s *Server) untrack(conn net.Conn) {
+	_ = conn.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.conns, conn)
+}
+
+// serve answers requests on conn one at a time until the client closes it,
+// a frame is malformed, a drop is due or the server closes.
+func (s *Server) serve(conn net.Conn) {
+	var hdr [mbapLen]byte
+	for {
+		if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+			return
+		}
+		length := int(binary.BigEndian.Uint16(hdr[4:]))
+		if binary.BigEndian.Uint16(hdr[2:]) != 0 || length < minFrameLength || length > maxFrameLength {
+			return
+		}
+		pdu := make([]byte, length-1)
+		if _, err := io.ReadFull(conn, pdu); err != nil {
+			return
+		}
+		if s.record(pdu[0]) {
+			return
+		}
+		if !s.wait() {
+			return
+		}
+		if _, err := conn.Write(frame(hdr, s.respond(pdu))); err != nil {
+			return
+		}
+	}
+}
+
+// record counts a request with function code fn and reports whether its
+// connection is to be dropped instead of answered.
+func (s *Server) record(fn uint8) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.functions[fn]++
+	s.requests++
+	if !s.dropped && s.dropAfter >= 0 && s.requests > s.dropAfter {
+		s.dropped = true
+		return true
+	}
+	return false
+}
+
+// wait sleeps for the configured delay and reports false if the server
+// closed first.
+func (s *Server) wait() bool {
+	if s.delay <= 0 {
+		return true
+	}
+	t := time.NewTimer(s.delay)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-s.done:
+		return false
+	}
+}
+
+// respond returns the response PDU for a request PDU.
+func (s *Server) respond(pdu []byte) []byte {
+	fn := pdu[0]
+	if fn != funcReadHolding {
+		return []byte{fn | exceptionBit, excIllegalFunction}
+	}
+	if len(pdu) != 5 {
+		return exception(excIllegalValue)
+	}
+	addr := binary.BigEndian.Uint16(pdu[1:])
+	count := int(binary.BigEndian.Uint16(pdu[3:]))
+	if count == 0 || count > maxReadCount {
+		return exception(excIllegalValue)
+	}
+	if int(addr)+count > 1<<16 {
+		return exception(excIllegalAddress)
+	}
+
+	for i := range count {
+		if code, ok := s.failAt[addr+uint16(i)]; ok {
+			return exception(code)
+		}
+	}
+	out := make([]byte, 2, 2+2*count)
+	out[0] = funcReadHolding
+	out[1] = byte(2 * count)
+	for i := range count {
+		w, ok := s.words[addr+uint16(i)]
+		if !ok {
+			return exception(excIllegalAddress)
+		}
+		out = binary.BigEndian.AppendUint16(out, w)
+	}
+	return out
+}
+
+// exception returns a function 03 exception PDU with code.
+func exception(code uint8) []byte {
+	return []byte{funcReadHolding | exceptionBit, code}
+}
+
+// frame wraps pdu in an MBAP header that echoes the request's transaction
+// and unit IDs.
+func frame(req [mbapLen]byte, pdu []byte) []byte {
+	out := make([]byte, mbapLen, mbapLen+len(pdu))
+	copy(out[0:2], req[0:2])
+	binary.BigEndian.PutUint16(out[4:], uint16(1+len(pdu)))
+	out[6] = req[6]
+	return append(out, pdu...)
+}
