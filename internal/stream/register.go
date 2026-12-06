@@ -1,11 +1,17 @@
 // Package stream is the register map of the EcoFlow STREAM AC 5000 and
-// everything that interprets it.
+// everything that captures and interprets it.
 //
 // The table lists every documented holding register with its address, type,
 // access, unit, group and confirmation status; [All], [ByName] and
 // [ByAddress] read it. [Decode] turns the raw words of one register into a
-// typed [Value], and [Encode] is its inverse for fakes and tests. The package
-// performs no I/O and knows nothing about the Modbus transport.
+// typed [Value], and [Encode] is its inverse for fakes and tests.
+//
+// [Fixture] is the capture file format: [Fixture.Redact] masks sensitive
+// identifiers, and [WriteFile] writes a redacted fixture atomically, so an
+// existing file is replaced only by a complete one. [Capture] runs the
+// read-only capture procedure over any [Reader], and [WriteSummary] prints
+// a sanitised summary of the result. The package does not import the Modbus
+// client; the caller supplies the [Reader].
 package stream
 
 import "fmt"
