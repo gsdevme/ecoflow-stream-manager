@@ -22,8 +22,10 @@ This page says what exists today and what does not. Requirement IDs live in
   the device's address.
 - **Register map** (`internal/stream`). The 94 registers EcoFlow documents for
   the STREAM 5000 series, as one typed Go table, with decode rules for each
-  type. Every register is `documented`: none has yet been confirmed against
-  the owner's device. See [`01-register-map.md`](01-register-map.md).
+  type. The owner's capture of 2026-12-06 confirms 87 registers; the six
+  pack 2 and pack 3 registers are `not_fitted` on this one-pack system, and
+  the write-only heartbeat stays `documented`. See
+  [`01-register-map.md`](01-register-map.md).
 - **Mock device** (`internal/mockdevice`). A Modbus TCP server on loopback
   that serves a synthetic installation, or the words of a capture fixture. It
   answers function 03 only and counts anything else, so tests can prove no
@@ -41,14 +43,13 @@ This page says what exists today and what does not. Requirement IDs live in
 - HTTP health endpoints.
 - Any control of the device: settings, limits, control point, heartbeat. No
   code writes a register.
-- Typed telemetry (battery, grid and so on); that waits until the map is
-  confirmed.
+- Typed telemetry (battery, grid and so on), built on the confirmed
+  registers.
 - Container images, releases and version stamping.
 
 ## What comes next
 
-The owner runs `capture` against the real device once. A follow-up change
-commits the redacted fixture, sets each register's status from it and
-records the answers to the open questions in
+The owner's capture is committed, each register's status is set from it,
+and the answers to the open questions are in
 [`01-register-map.md`](01-register-map.md). Later designs build the daemon on
 the confirmed registers only.

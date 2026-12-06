@@ -64,14 +64,15 @@ this file in the same change as the behaviour.
 - **REQ-RM-02** Exactly one register is write-only: `heartbeat` at 40608. → `internal/stream/table.go`
 - **REQ-RM-03** Five registers are sensitive: `serial_number` (40004), `system_group_id` (44101) and `pack1_serial_number` to `pack3_serial_number` (48977, 48985, 48993). → `internal/stream/table.go`
 - **REQ-RM-04** `All` yields every register in address order, and `ByName` and `ByAddress` look one up by name or starting address. → `internal/stream/table.go`
-- **REQ-RM-05** The catalog address is sent on the wire as-is, decided in the one function `WireAddress`. → `internal/stream/register.go`
-- **REQ-RM-06** Status is one of `documented`, `confirmed`, `absent`, `not_fitted` or `mismatch`, and every register ships as `documented`. → `internal/stream/register.go`
+- **REQ-RM-05** The catalog address is sent on the wire as-is, decided in the one function `WireAddress`; the 2026-12-06 capture confirms it on the AC 5000. → `internal/stream/register.go`
+- **REQ-RM-06** Status is one of `documented`, `confirmed`, `absent`, `not_fitted` or `mismatch`. → `internal/stream/register.go`
 - **REQ-RM-07** `Type`, `Access`, `Status` and `Group` have snake_case string forms (`u16`, `float32`, `read_only`, `write_only`, `not_fitted`, `identity`, …). → `internal/stream/register.go`
 - **REQ-RM-08** `Decode` returns a `Value`, reading `u16` as unsigned, `s16` as two's complement, `u32` and `s32` high word first, `float32` as IEEE-754 high word first (NaN and ±Inf without error), and `string` as sixteen bytes high byte first with trailing NUL and space trimmed. → `internal/stream/decode.go`
 - **REQ-RM-09** `Decode` returns an error wrapping `ErrWordCount` when the word count does not match the type. → `internal/stream/decode.go`
 - **REQ-RM-10** `Value.String` prints floats in the shortest float32 form and replaces every byte outside printable ASCII in text with `?`. → `internal/stream/decode.go`
 - **REQ-RM-11** `Encode` is the inverse of `Decode` for the mock device and tests, rejecting a mismatched type, an out-of-range integer or text over sixteen bytes. → `internal/stream/decode.go`
 - **REQ-RM-12** `FirmwareVersion` formats the firmware register as four dotted decimal bytes, most significant first. → `internal/stream/decode.go`
+- **REQ-RM-13** Each register's status is set from the committed capture `internal/stream/testdata/ac5000-capture.json` (2026-12-06, firmware 1.1.7.34): a pack 2 or pack 3 register that raises an exception or reads zero or empty is `not_fitted`, any other exception is `absent`, a read that disagrees with the catalog is `mismatch`, any other successful read is `confirmed`, and the never-read `heartbeat` stays `documented`. → `internal/stream/table.go`
 
 ## CP — Capture
 

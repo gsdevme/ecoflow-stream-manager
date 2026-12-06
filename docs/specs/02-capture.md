@@ -187,9 +187,7 @@ and `DEVICE_HOST`, the owner runs:
 ! make build && ./bin/ecoflow-stream-manager capture --live --out internal/stream/testdata/ac5000-capture.json
 ```
 
-A follow-up change then works only from the fixture: check it carries no
-serial, group ID or host and commit it; set each register's status from it,
-reading the topology first; add a test that decodes the real fixture and
-checks plausibility; adjust the mock device's gap behaviour and
-`stream.WireAddress` if the capture contradicts them; and write the answers
-to the open questions into [`01-register-map.md`](01-register-map.md).
+The owner ran this on 2026-12-06. The fixture is committed, and the map's
+statuses and the answers to the open questions are in
+[`01-register-map.md`](01-register-map.md); one question, whether the device
+accepts a second TCP client, remains open.

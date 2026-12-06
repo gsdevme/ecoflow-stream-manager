@@ -4,10 +4,12 @@
 // It is backed by a map of register address to word. Function 03 returns
 // the words when every address in the requested range is in the map and
 // exception 02 otherwise; write-only registers, such as the heartbeat, are
-// never in the map. That gap behaviour models community reports about the
-// real device and is unconfirmed until the owner's capture. Any other
-// function code is answered with exception 01 and counted, never acted on,
-// so tests can prove that nothing but function 03 was sent.
+// never in the map. Exception 02 on a read that covers an unassigned (gap)
+// address matches the real device: the owner's capture of 2026-12-06 saw it
+// on each of the three reads that bridge a gap between documented registers.
+// The capture never read the heartbeat, so its behaviour stays unconfirmed.
+// Any other function code is answered with exception 01 and counted, never
+// acted on, so tests can prove that nothing but function 03 was sent.
 //
 // The server listens on 127.0.0.1 only. Options inject the failures tests
 // need: a delay, a dropped connection, an exception at an address and a
