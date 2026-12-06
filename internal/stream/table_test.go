@@ -4,6 +4,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
@@ -105,10 +106,63 @@ func TestSensitiveSet(t *testing.T) {
 	}
 }
 
-func TestEveryStatusDocumented(t *testing.T) {
+// realMismatches lists the registers the real capture read but that disagree
+// with the catalog, each with how; 01-register-map.md records the same. It
+// is empty: phase_type, the catalog's suspect entry, read 2, which the
+// catalog documents as single-phase. All three per-phase power registers
+// read 0 W, so they neither support nor contradict that.
+var realMismatches = map[string]string{}
+
+// expectedStatus derives a register's status from the real capture by the
+// rule in 01-register-map.md. A write-only register is never read and stays
+// documented, as does one the capture has no evidence for: missing, or
+// failed without a Modbus exception. A pack 2 or pack 3 register that raised
+// an exception or read zero or empty is not fitted; any other exception
+// means absent; a register in realMismatches is a mismatch; and any other
+// successful, decodable read is confirmed.
+func expectedStatus(reg stream.Register, rd stream.Read, captured bool) stream.Status {
+	if reg.Access == stream.WriteOnly || !captured {
+		return stream.Documented
+	}
+	words, ok := rd.Raw()
+	var v stream.Value
+	var decodeErr error
+	if ok {
+		v, decodeErr = stream.Decode(reg, words)
+	}
+	if isPack2Or3(reg.Name) {
+		if rd.Exception != 0 || (ok && decodeErr == nil && v == (stream.Value{Type: reg.Type})) {
+			return stream.NotFitted
+		}
+	}
+	switch {
+	case rd.Exception != 0:
+		return stream.Absent
+	case !ok || decodeErr != nil:
+		return stream.Documented
+	}
+	if _, bad := realMismatches[reg.Name]; bad {
+		return stream.Mismatch
+	}
+	return stream.Confirmed
+}
+
+// isPack2Or3 reports whether name is a pack 2 or pack 3 register.
+func isPack2Or3(name string) bool {
+	return strings.HasPrefix(name, "pack2_") || strings.HasPrefix(name, "pack3_")
+}
+
+func TestStatusesMatchRealCapture(t *testing.T) {
+	f := loadRealCapture(t)
+	for name := range realMismatches {
+		if _, ok := stream.ByName(name); !ok {
+			t.Errorf("realMismatches names %q, which is not in the table", name)
+		}
+	}
 	for r := range stream.All() {
-		if r.Status != stream.Documented {
-			t.Errorf("%s status is %v, want documented", r.Name, r.Status)
+		rd, captured := findRead(f, r.Name)
+		if want := expectedStatus(r, rd, captured); r.Status != want {
+			t.Errorf("%s status is %v, the capture says %v", r.Name, r.Status, want)
 		}
 	}
 }

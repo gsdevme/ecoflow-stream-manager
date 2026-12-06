@@ -55,7 +55,9 @@ Reading the real device is for the owner only. From the repo root, with
 - [`docs/specs/00-overview.md`](docs/specs/00-overview.md): what exists and
   what does not yet.
 - [`docs/specs/01-register-map.md`](docs/specs/01-register-map.md): the 94
-  documented registers, protocol facts, sources and open questions.
+  documented registers with their statuses from the owner's capture, protocol
+  facts, sources and the answers to the open questions (one, a second TCP
+  client, remains open).
 - [`docs/specs/02-capture.md`](docs/specs/02-capture.md): the capture command.
 - [`docs/specs/REQUIREMENTS.md`](docs/specs/REQUIREMENTS.md): requirement IDs
   with pointers to the code.

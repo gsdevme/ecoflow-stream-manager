@@ -1,0 +1,1085 @@
+{
+  "synthetic": false,
+  "redacted": true,
+  "captured_at": "2026-12-06T13:27:28.342768Z",
+  "catalog_date": "2026-11-16",
+  "unit_id": 1,
+  "pace_ms": 100,
+  "topology": {
+    "system_device_count": 1,
+    "master_flag": 1,
+    "online_device_count": 1,
+    "online_pack_count": 1
+  },
+  "facts": {
+    "firmware_version": "1.1.7.34",
+    "phase_type": 2
+  },
+  "registers": [
+    {
+      "name": "phase_type",
+      "address": 40002,
+      "words": [
+        "0x0002"
+      ],
+      "duration_ms": 24
+    },
+    {
+      "name": "serial_number",
+      "address": 40004,
+      "words": [
+        "0x4553",
+        "0x3232",
+        "0x5858",
+        "0x5858",
+        "0x5858",
+        "0x5858",
+        "0x5858",
+        "0x5858"
+      ],
+      "duration_ms": 80
+    },
+    {
+      "name": "firmware_version",
+      "address": 40012,
+      "words": [
+        "0x0101",
+        "0x0722"
+      ],
+      "duration_ms": 22
+    },
+    {
+      "name": "manufacturer",
+      "address": 40015,
+      "words": [
+        "0x4563",
+        "0x6F46",
+        "0x6C6F",
+        "0x7700",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 20
+    },
+    {
+      "name": "inverter_active_power",
+      "address": 40023,
+      "words": [
+        "0x0093"
+      ],
+      "duration_ms": 64
+    },
+    {
+      "name": "utc_time",
+      "address": 40514,
+      "words": [
+        "0x6B15",
+        "0x62C1"
+      ],
+      "duration_ms": 21
+    },
+    {
+      "name": "time_zone",
+      "address": 40518,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 23
+    },
+    {
+      "name": "system_consumption_power",
+      "address": 40519,
+      "words": [
+        "0x430E",
+        "0x0000"
+      ],
+      "duration_ms": 61
+    },
+    {
+      "name": "grid_power",
+      "address": 40521,
+      "words": [
+        "0x4100",
+        "0x0000"
+      ],
+      "duration_ms": 102
+    },
+    {
+      "name": "pv_power",
+      "address": 40523,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 25
+    },
+    {
+      "name": "battery_power",
+      "address": 40525,
+      "words": [
+        "0xC30B",
+        "0x0000"
+      ],
+      "duration_ms": 80
+    },
+    {
+      "name": "system_soc",
+      "address": 40527,
+      "words": [
+        "0x0038"
+      ],
+      "duration_ms": 26
+    },
+    {
+      "name": "backup_reserve",
+      "address": 40536,
+      "words": [
+        "0x0028"
+      ],
+      "duration_ms": 77
+    },
+    {
+      "name": "breaker_capacity",
+      "address": 40540,
+      "words": [
+        "0x003F"
+      ],
+      "duration_ms": 24
+    },
+    {
+      "name": "led_brightness",
+      "address": 40541,
+      "words": [
+        "0x0064"
+      ],
+      "duration_ms": 17
+    },
+    {
+      "name": "max_active_output_power",
+      "address": 40546,
+      "words": [
+        "0x0000",
+        "0x0A5C"
+      ],
+      "duration_ms": 66
+    },
+    {
+      "name": "max_active_input_power",
+      "address": 40548,
+      "words": [
+        "0x0000",
+        "0x09C4"
+      ],
+      "duration_ms": 102
+    },
+    {
+      "name": "battery_full_capacity",
+      "address": 40552,
+      "words": [
+        "0x0000",
+        "0x1390"
+      ],
+      "duration_ms": 33
+    },
+    {
+      "name": "inverter_frequency",
+      "address": 40594,
+      "words": [
+        "0x4248",
+        "0x47AE"
+      ],
+      "duration_ms": 72
+    },
+    {
+      "name": "system_fault_count",
+      "address": 42049,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 31
+    },
+    {
+      "name": "system_fault_code_1",
+      "address": 42050,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 73
+    },
+    {
+      "name": "system_fault_code_2",
+      "address": 42051,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 103
+    },
+    {
+      "name": "system_fault_code_3",
+      "address": 42052,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 32
+    },
+    {
+      "name": "system_fault_code_4",
+      "address": 42053,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 72
+    },
+    {
+      "name": "system_fault_code_5",
+      "address": 42054,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 39
+    },
+    {
+      "name": "system_fault_code_6",
+      "address": 42055,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 66
+    },
+    {
+      "name": "system_fault_code_7",
+      "address": 42056,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 26
+    },
+    {
+      "name": "system_fault_code_8",
+      "address": 42057,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 18
+    },
+    {
+      "name": "system_fault_code_9",
+      "address": 42058,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 75
+    },
+    {
+      "name": "system_fault_code_10",
+      "address": 42059,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 17
+    },
+    {
+      "name": "online_pack_count",
+      "address": 42081,
+      "words": [
+        "0x0001"
+      ],
+      "duration_ms": 73
+    },
+    {
+      "name": "pack1_soc",
+      "address": 42082,
+      "words": [
+        "0x0038"
+      ],
+      "duration_ms": 20
+    },
+    {
+      "name": "pack2_soc",
+      "address": 42083,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 21
+    },
+    {
+      "name": "pack3_soc",
+      "address": 42084,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 64
+    },
+    {
+      "name": "energy_grid_import",
+      "address": 42161,
+      "words": [
+        "0x40EE",
+        "0x2D0E"
+      ],
+      "duration_ms": 111
+    },
+    {
+      "name": "energy_grid_export",
+      "address": 42177,
+      "words": [
+        "0x3E50",
+        "0xE560"
+      ],
+      "duration_ms": 29
+    },
+    {
+      "name": "energy_battery_charge",
+      "address": 42225,
+      "words": [
+        "0x4094",
+        "0xD4FE"
+      ],
+      "duration_ms": 69
+    },
+    {
+      "name": "energy_battery_discharge",
+      "address": 42241,
+      "words": [
+        "0x40CF",
+        "0xA5E3"
+      ],
+      "duration_ms": 29
+    },
+    {
+      "name": "energy_solar",
+      "address": 42257,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 75
+    },
+    {
+      "name": "system_device_count",
+      "address": 44097,
+      "words": [
+        "0x0001"
+      ],
+      "duration_ms": 103
+    },
+    {
+      "name": "master_flag",
+      "address": 44098,
+      "words": [
+        "0x0001"
+      ],
+      "duration_ms": 26
+    },
+    {
+      "name": "online_device_count",
+      "address": 44099,
+      "words": [
+        "0x0001"
+      ],
+      "duration_ms": 78
+    },
+    {
+      "name": "host_election_priority",
+      "address": 44100,
+      "words": [
+        "0x0002"
+      ],
+      "duration_ms": 20
+    },
+    {
+      "name": "system_group_id",
+      "address": 44101,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 16
+    },
+    {
+      "name": "energy_home_consumption",
+      "address": 44609,
+      "words": [
+        "0x4111",
+        "0x3B64"
+      ],
+      "duration_ms": 68
+    },
+    {
+      "name": "phase_a_active_power",
+      "address": 44865,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 21
+    },
+    {
+      "name": "phase_b_active_power",
+      "address": 44867,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 18
+    },
+    {
+      "name": "phase_c_active_power",
+      "address": 44869,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 66
+    },
+    {
+      "name": "charge_capability",
+      "address": 45121,
+      "words": [
+        "0x09C4"
+      ],
+      "duration_ms": 103
+    },
+    {
+      "name": "discharge_capability",
+      "address": 45122,
+      "words": [
+        "0x0A61"
+      ],
+      "duration_ms": 40
+    },
+    {
+      "name": "battery_charge_limit",
+      "address": 45633,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 66
+    },
+    {
+      "name": "battery_discharge_limit",
+      "address": 45635,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 30
+    },
+    {
+      "name": "meter_import_limit",
+      "address": 45637,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 177
+    },
+    {
+      "name": "meter_export_limit",
+      "address": 45639,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 20
+    },
+    {
+      "name": "inverter_output_limit",
+      "address": 45641,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 81
+    },
+    {
+      "name": "inverter_input_limit",
+      "address": 45643,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 19
+    },
+    {
+      "name": "grid_port_output_limit",
+      "address": 45645,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 17
+    },
+    {
+      "name": "grid_port_input_limit",
+      "address": 45647,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 69
+    },
+    {
+      "name": "control_point",
+      "address": 45649,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 25
+    },
+    {
+      "name": "battery_target_power",
+      "address": 45650,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 79
+    },
+    {
+      "name": "meter_target_power",
+      "address": 45651,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 105
+    },
+    {
+      "name": "inverter_target_power",
+      "address": 45652,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 19
+    },
+    {
+      "name": "grid_port_target_power",
+      "address": 45653,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 24
+    },
+    {
+      "name": "device_error_count",
+      "address": 48209,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 60
+    },
+    {
+      "name": "device_error_code_1",
+      "address": 48210,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 23
+    },
+    {
+      "name": "device_error_code_2",
+      "address": 48211,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 18
+    },
+    {
+      "name": "device_error_code_3",
+      "address": 48212,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 65
+    },
+    {
+      "name": "device_error_code_4",
+      "address": 48213,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 29
+    },
+    {
+      "name": "device_error_code_5",
+      "address": 48214,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 18
+    },
+    {
+      "name": "device_error_code_6",
+      "address": 48215,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 78
+    },
+    {
+      "name": "device_error_code_7",
+      "address": 48216,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 90
+    },
+    {
+      "name": "device_error_code_8",
+      "address": 48217,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 33
+    },
+    {
+      "name": "device_error_code_9",
+      "address": 48218,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 69
+    },
+    {
+      "name": "device_error_code_10",
+      "address": 48219,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 101
+    },
+    {
+      "name": "pv1_power",
+      "address": 48453,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 28
+    },
+    {
+      "name": "pv2_power",
+      "address": 48455,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 77
+    },
+    {
+      "name": "pv3_power",
+      "address": 48457,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 35
+    },
+    {
+      "name": "pv4_power",
+      "address": 48459,
+      "words": [
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 171
+    },
+    {
+      "name": "soc_lower_limit",
+      "address": 48705,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 42
+    },
+    {
+      "name": "soc_upper_limit",
+      "address": 48706,
+      "words": [
+        "0x0064"
+      ],
+      "duration_ms": 63
+    },
+    {
+      "name": "cell_temperature_min",
+      "address": 48707,
+      "words": [
+        "0x4190",
+        "0x0000"
+      ],
+      "duration_ms": 24
+    },
+    {
+      "name": "cell_temperature_max",
+      "address": 48709,
+      "words": [
+        "0x41A8",
+        "0x0000"
+      ],
+      "duration_ms": 79
+    },
+    {
+      "name": "cell_voltage_max",
+      "address": 48711,
+      "words": [
+        "0x0CCC"
+      ],
+      "duration_ms": 104
+    },
+    {
+      "name": "cell_voltage_min",
+      "address": 48712,
+      "words": [
+        "0x0CC9"
+      ],
+      "duration_ms": 102
+    },
+    {
+      "name": "pack1_soh",
+      "address": 48961,
+      "words": [
+        "0x0064"
+      ],
+      "duration_ms": 206
+    },
+    {
+      "name": "pack2_soh",
+      "address": 48962,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 103
+    },
+    {
+      "name": "pack3_soh",
+      "address": 48963,
+      "words": [
+        "0x0000"
+      ],
+      "duration_ms": 19
+    },
+    {
+      "name": "pack1_serial_number",
+      "address": 48977,
+      "words": [
+        "0x4553",
+        "0x3232",
+        "0x5858",
+        "0x5858",
+        "0x5858",
+        "0x5858",
+        "0x5858",
+        "0x5858"
+      ],
+      "duration_ms": 17
+    },
+    {
+      "name": "pack2_serial_number",
+      "address": 48985,
+      "words": [
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 67
+    },
+    {
+      "name": "pack3_serial_number",
+      "address": 48993,
+      "words": [
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000",
+        "0x0000"
+      ],
+      "duration_ms": 36
+    },
+    {
+      "name": "grid_status",
+      "address": 49217,
+      "words": [
+        "0x0001"
+      ],
+      "duration_ms": 68
+    },
+    {
+      "name": "bypass_ac1_power",
+      "address": 49218,
+      "words": [
+        "0xC30B",
+        "0x7422"
+      ],
+      "duration_ms": 31
+    },
+    {
+      "name": "bypass_ac1_switch",
+      "address": 49220,
+      "words": [
+        "0x0001"
+      ],
+      "duration_ms": 77
+    }
+  ],
+  "blocks": [
+    {
+      "label": "block",
+      "start": 40002,
+      "count": 1,
+      "ok": true,
+      "duration_ms": 19
+    },
+    {
+      "label": "block",
+      "start": 40004,
+      "count": 10,
+      "ok": true,
+      "duration_ms": 80
+    },
+    {
+      "label": "block",
+      "start": 40015,
+      "count": 9,
+      "ok": true,
+      "duration_ms": 21
+    },
+    {
+      "label": "block",
+      "start": 40514,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 15
+    },
+    {
+      "label": "block",
+      "start": 40518,
+      "count": 10,
+      "ok": true,
+      "duration_ms": 109
+    },
+    {
+      "label": "block",
+      "start": 40536,
+      "count": 1,
+      "ok": true,
+      "duration_ms": 65
+    },
+    {
+      "label": "block",
+      "start": 40540,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 22
+    },
+    {
+      "label": "block",
+      "start": 40546,
+      "count": 4,
+      "ok": true,
+      "duration_ms": 21
+    },
+    {
+      "label": "block",
+      "start": 40552,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 65
+    },
+    {
+      "label": "block",
+      "start": 40594,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 18
+    },
+    {
+      "label": "block",
+      "start": 42049,
+      "count": 11,
+      "ok": true,
+      "duration_ms": 17
+    },
+    {
+      "label": "block",
+      "start": 42081,
+      "count": 4,
+      "ok": true,
+      "duration_ms": 74
+    },
+    {
+      "label": "block",
+      "start": 42161,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 20
+    },
+    {
+      "label": "block",
+      "start": 42177,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 19
+    },
+    {
+      "label": "block",
+      "start": 42225,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 161
+    },
+    {
+      "label": "block",
+      "start": 42241,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 103
+    },
+    {
+      "label": "block",
+      "start": 42257,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 28
+    },
+    {
+      "label": "block",
+      "start": 44097,
+      "count": 6,
+      "ok": true,
+      "duration_ms": 80
+    },
+    {
+      "label": "block",
+      "start": 44609,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 21
+    },
+    {
+      "label": "block",
+      "start": 44865,
+      "count": 6,
+      "ok": true,
+      "duration_ms": 20
+    },
+    {
+      "label": "block",
+      "start": 45121,
+      "count": 2,
+      "ok": true,
+      "duration_ms": 60
+    },
+    {
+      "label": "block",
+      "start": 45633,
+      "count": 21,
+      "ok": true,
+      "duration_ms": 33
+    },
+    {
+      "label": "block",
+      "start": 48209,
+      "count": 11,
+      "ok": true,
+      "duration_ms": 72
+    },
+    {
+      "label": "block",
+      "start": 48453,
+      "count": 8,
+      "ok": true,
+      "duration_ms": 19
+    },
+    {
+      "label": "block",
+      "start": 48705,
+      "count": 8,
+      "ok": true,
+      "duration_ms": 92
+    },
+    {
+      "label": "block",
+      "start": 48961,
+      "count": 3,
+      "ok": true,
+      "duration_ms": 17
+    },
+    {
+      "label": "block",
+      "start": 48977,
+      "count": 24,
+      "ok": true,
+      "duration_ms": 84
+    },
+    {
+      "label": "block",
+      "start": 49217,
+      "count": 4,
+      "ok": true,
+      "duration_ms": 22
+    }
+  ],
+  "gaps": [
+    {
+      "label": "identity",
+      "start": 40002,
+      "count": 22,
+      "ok": false,
+      "exception": 2,
+      "duration_ms": 77
+    },
+    {
+      "label": "time_to_soc",
+      "start": 40514,
+      "count": 14,
+      "ok": false,
+      "exception": 2,
+      "duration_ms": 25
+    },
+    {
+      "label": "faults_to_packs",
+      "start": 42049,
+      "count": 36,
+      "ok": false,
+      "exception": 2,
+      "duration_ms": 79
+    }
+  ],
+  "sunspec": [
+    {
+      "label": "sunspec",
+      "start": 40000,
+      "count": 1,
+      "ok": false,
+      "exception": 2,
+      "duration_ms": 22
+    },
+    {
+      "label": "sunspec",
+      "start": 40001,
+      "count": 1,
+      "ok": false,
+      "exception": 2,
+      "duration_ms": 16
+    },
+    {
+      "label": "sunspec",
+      "start": 50000,
+      "count": 1,
+      "ok": false,
+      "exception": 2,
+      "duration_ms": 70
+    }
+  ],
+  "connections": []
+}
