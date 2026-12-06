@@ -12,7 +12,10 @@ This page says what exists today and what does not. Requirement IDs live in
 - **Project skeleton.** Go 1.27 module with two dependencies (`cobra` for the
   command tree, `godotenv` to load `.env`). `make build`, `vet`, `test`,
   `test-e2e`, `lint` and `fmt-check`, and a CI workflow that runs all of them
-  on every pull request to `master`, in mock mode.
+  on every pull request to `master` and again on every push to `master`, in
+  mock mode. After the checks pass on `master`, release-please maintains a
+  Release PR; merging it cuts the version tag, the GitHub Release and the
+  changelog entry.
 - **Configuration** (`internal/config`). Environment variables listed in
   `.env.dist`. `MODE` is `mock` by default; `live` needs the device host. The
   device host is printed as `REDACTED` wherever a config is logged or
@@ -45,7 +48,8 @@ This page says what exists today and what does not. Requirement IDs live in
   code writes a register.
 - Typed telemetry (battery, grid and so on), built on the confirmed
   registers.
-- Container images, releases and version stamping.
+- Container images, published build artefacts and version stamping in the
+  binary. Releases are tags and GitHub Releases only.
 
 ## What comes next
 

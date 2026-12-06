@@ -1,6 +1,7 @@
 name: checks
 
-# Reusable verification gate, called by ci.yml. Every job runs a Makefile
+# Reusable verification gate, called by ci.yml on pull requests and by
+# release.yml on every push to master. Every job runs a Makefile
 # target, so CI and a local run use the same commands and the same pinned
 # golangci-lint version.
 on:

@@ -1,0 +1,58 @@
+name: release
+
+# On every push to master (a merged pull request): re-run the verification
+# gate, then let release-please maintain the Release PR. Merging that PR makes
+# the next run cut the tag, the GitHub Release and the CHANGELOG entry.
+#
+# Nothing is built or published here yet: the project has no Dockerfile and
+# no daemon to ship. When it does, add an image job gated on
+# `needs.release-please.outputs.release_created == 'true'` in THIS workflow,
+# because a tag pushed with GITHUB_TOKEN does not trigger other workflows.
+on:
+  push:
+    branches: [master]
+  # Manual re-run from the Actions tab, e.g. after a failed release-please run.
+  workflow_dispatch:
+
+# Deny everything at the workflow level; each job grants only what it needs.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never interrupt a run that may be cutting a tag or a release; a second
+  # push queues behind the first instead.
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    # A called workflow can use no more than the caller grants, so this is
+    # the ceiling for every job in checks.yml.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
+  release-please:
+    # No release PR and no tag from a commit that fails the gate.
+    needs: checks
+    runs-on: ubuntu-latest
+    # release-please only calls the GitHub API; minutes are plenty.
+    timeout-minutes: 10
+    permissions:
+      # Push the release branch, the tag and the GitHub Release.
+      contents: write
+      # Open and update the Release PR. The repository setting "Allow GitHub
+      # Actions to create and approve pull requests" must also be on.
+      pull-requests: write
+    outputs:
+      # For a future publish job: 'true' only on the run that cut a release.
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      # Pinned to a commit SHA like every third-party action in this repo; no
+      # checkout is needed, the action reads the repository through the API.
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          token: ${{ secrets.GITHUB_TOKEN }}
