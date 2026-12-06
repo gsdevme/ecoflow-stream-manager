@@ -58,12 +58,16 @@ func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE: func(c *cobra.Command, _ []string) error {
-			return c.Help()
-		},
+		RunE:          runRoot,
 	}
 	root.AddCommand(newCaptureCommand(getenv, hooks))
 	return root
+}
+
+// runRoot is the root command's RunE: run with no subcommand, it prints the
+// help text.
+func runRoot(c *cobra.Command, _ []string) error {
+	return c.Help()
 }
 
 // newLogger returns a logger writing to w at cfg.LogLevel, with a JSON handler
