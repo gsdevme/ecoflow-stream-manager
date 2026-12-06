@@ -180,7 +180,8 @@ A Modbus TCP client over `net.Conn`.
   transaction ID, unit ID, function or byte count is an error.
 - A Modbus exception response becomes `*ExceptionError{Function, Code}`,
   matchable with `errors.As`.
-- One request in flight at a time (mutex). Each call honours the context
+- Calls are serialised: one request in flight at a time, and a call queued
+  behind another stays cancellable. Each call honours the context
   deadline and the configured timeout. No automatic retry or reconnect; the
   caller decides.
 - No write function exists in the package. A test asserts that every request
