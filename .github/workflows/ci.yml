@@ -1,0 +1,23 @@
+name: ci
+
+# Pull-request gate: runs the full verification suite from checks.yml. Nothing
+# here publishes or releases.
+on:
+  pull_request:
+    branches: [master]
+
+# Deny everything at the workflow level; the job below grants read access.
+permissions: {}
+
+# One run per ref: a new push to a pull request cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    # A called workflow can use no more than the caller grants, so this is
+    # the ceiling for every job in checks.yml.
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml

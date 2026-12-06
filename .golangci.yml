@@ -1,0 +1,13 @@
+version: "2"
+
+run:
+  # Match the go directive in go.mod.
+  go: "1.27"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+
+formatters:
+  enable:
+    - gofmt
