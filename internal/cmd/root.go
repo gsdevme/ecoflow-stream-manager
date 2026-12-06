@@ -1,7 +1,7 @@
 // Package cmd holds the cobra command tree for ecoflow-stream-manager. Run is
-// its only entry point: main calls it with the process environment and
-// standard streams, and tests call it with fakes, so nothing below main
-// touches os.Args, os.Getenv, os.Stdout or .env directly.
+// its entry point: main calls it with the process environment and standard
+// streams, and tests call it, or RunWith with hooks, with fakes, so nothing
+// below main touches os.Args, os.Getenv, os.Stdout or .env directly.
 package cmd
 
 import (
@@ -10,6 +10,7 @@ import (
 	"log/slog"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
 	"github.com/spf13/cobra"
 )
 
@@ -21,18 +22,37 @@ const binaryName = "ecoflow-stream-manager"
 // all output goes to stdout and stderr. Usage and errors are not printed by
 // cobra; the caller decides how to report a returned error.
 func Run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
-	root := newRootCommand(getenv)
+	return RunWith(ctx, args, getenv, stdout, stderr, Hooks{})
+}
+
+// Hooks are test seams into the command tree. The zero Hooks is what Run
+// uses: the mock device serves [mockdevice.Synthetic] with no options. Every
+// field applies to MODE=mock only.
+type Hooks struct {
+	// MockWords replaces the words the mock device serves; nil means
+	// [mockdevice.Synthetic], and a non-nil empty map serves nothing.
+	MockWords map[uint16]uint16
+	// MockOptions are passed to [mockdevice.New].
+	MockOptions []mockdevice.Option
+	// OnMock, when set, is called with the mock device once it is listening
+	// and before anything dials it.
+	OnMock func(*mockdevice.Server)
+}
+
+// RunWith is Run with test hooks. It exists for tests; main calls Run.
+func RunWith(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, hooks Hooks) error {
+	root := newRootCommand(getenv, hooks)
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	return root.ExecuteContext(ctx)
 }
 
-// newRootCommand returns the root command. getenv is threaded through to
-// subcommands as they are added. Run bare, the root prints its help; any
-// positional argument that is not a subcommand is an error.
-func newRootCommand(_ func(string) string) *cobra.Command {
-	return &cobra.Command{
+// newRootCommand returns the root command with its subcommands, each given
+// getenv and hooks. Run bare, the root prints its help; any positional
+// argument that is not a subcommand is an error.
+func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
+	root := &cobra.Command{
 		Use:           binaryName,
 		Short:         "Read-only tooling for the EcoFlow Stream AC 5000 over local Modbus TCP (MQTT bridge planned)",
 		Args:          cobra.NoArgs,
@@ -42,6 +62,8 @@ func newRootCommand(_ func(string) string) *cobra.Command {
 			return c.Help()
 		},
 	}
+	root.AddCommand(newCaptureCommand(getenv, hooks))
+	return root
 }
 
 // newLogger returns a logger writing to w at cfg.LogLevel, with a JSON handler

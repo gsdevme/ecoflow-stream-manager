@@ -407,3 +407,14 @@ func waitForFunction(t *testing.T, s *Server, fn uint8) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestAddr(t *testing.T) {
+	s := New(nil)
+	if got := s.Addr(); got != "" {
+		t.Errorf("Addr before Start = %q, want empty", got)
+	}
+	addr := start(t, s)
+	if got := s.Addr(); got != addr {
+		t.Errorf("Addr = %q, want %q from Start", got, addr)
+	}
+}

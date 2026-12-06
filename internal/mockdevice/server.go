@@ -158,6 +158,17 @@ func (s *Server) Start() (string, error) {
 	return ln.Addr().String(), nil
 }
 
+// Addr returns the host:port the server listens on, as Start returned it,
+// or "" before Start.
+func (s *Server) Addr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ln == nil {
+		return ""
+	}
+	return s.ln.Addr().String()
+}
+
 // Close stops accepting connections, closes every open connection and
 // returns once every goroutine the server started has exited. It is safe to
 // call more than once and before Start.
