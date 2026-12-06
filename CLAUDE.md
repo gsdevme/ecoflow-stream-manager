@@ -2,8 +2,10 @@
 
 ## What this is
 
-`ecoflow-stream-manager` is a Go 1.27 daemon that bridges an EcoFlow STREAM
-system to MQTT with Home Assistant autodiscovery. Supported device: the
+`ecoflow-stream-manager` will be a Go 1.27 daemon that bridges an EcoFlow
+STREAM system to MQTT with Home Assistant autodiscovery. Today it is a
+read-only `capture` tool for confirming the register map; the daemon, MQTT
+and control are not built yet (`docs/specs/00-overview.md`). Supported device: the
 Stream AC 5000, over local Modbus TCP, never the cloud. The reference
 implementation for structure and conventions is `../solis-inverter-manager`
 (`gsdevme/solis-inverter-manager`); copy nothing specific to its device.
@@ -16,7 +18,7 @@ implementation for structure and conventions is `../solis-inverter-manager`
 3. Implement test-first, one task per subagent.
 4. Review before merge.
 
-- Product specs live in `docs/specs/NN-*.md` once written, with
+- Product specs live in `docs/specs/NN-*.md`, with
   `docs/specs/REQUIREMENTS.md` holding stable `REQ-XX-NN` IDs that are never
   renumbered; each ID line carries a one-line requirement and a `→ file`
   implementation pointer, the shape `/spec-reconcile` parses. Update both in
@@ -33,23 +35,21 @@ implementation for structure and conventions is `../solis-inverter-manager`
 
 ## Commands
 
-These targets are the contract the scaffolding work must deliver; until a
-Makefile exists they will fail.
-
 ```sh
 make build
 make vet
 make test
 make test-e2e
 make lint
-gofmt -l .  # must print nothing
+make fmt-check  # fails and lists files if gofmt -l . prints anything
 ```
 
 ## Run modes
 
 `MODE=mock|live`. `.env.dist` ships `MODE=mock`: everything, tests included,
 runs with no hardware and no network, and anything new needs a mock path.
-`MODE=live` talks to the real device; only the owner runs it.
+`MODE=live` talks to the real device and also needs the `--live` flag on the
+same command (either one alone is refused); only the owner runs it.
 
 ## Conventions
 
@@ -82,7 +82,8 @@ runs with no hardware and no network, and anything new needs a mock path.
   test that reads `.env` or writes to the device.
 - `git commit`, `git push` and `gh pr create|merge` are allowed without a
   prompt when run from the repo root. `go get` and `go install` always prompt
-  by design; do not work around the prompt.
+  by design; do not work around the prompt. The one exception is `make lint`,
+  which installs the pinned golangci-lint into `bin/` on first use.
 - A hook runs `gofmt -w` on every `.go` file after an edit (it needs `jq` and
   `gofmt` on `PATH`; if either is missing it does nothing). Run `git` from the
   repo root without `-C`: the git allow rules match only that form,
@@ -94,6 +95,7 @@ runs with no hardware and no network, and anything new needs a mock path.
 - Modbus TCP on the LAN, port 502 by default, enabled in the EcoFlow app under
   Third-party control with "View and control" access. Never the EcoFlow cloud.
 - The device address lives in `.env`, never in a tracked file.
-- The register map is not yet known. The first product design establishes it
-  from EcoFlow's documentation and captures from the real device; no register
-  is trusted until confirmed against the device.
+- The register map is documented in `internal/stream/table.go` and
+  `docs/specs/01-register-map.md` (94 registers from EcoFlow's documentation).
+  Each register carries a status; no register is trusted until the owner's
+  capture from the real device has confirmed it.
