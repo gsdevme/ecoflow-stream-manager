@@ -1,0 +1,92 @@
+name: checks
+
+# Reusable verification gate, called by ci.yml. Every job runs a Makefile
+# target, so CI and a local run use the same commands and the same pinned
+# golangci-lint version.
+on:
+  workflow_call:
+
+# Deny everything at the workflow level; each job grants only what it needs.
+permissions: {}
+
+jobs:
+  # Formatting, vet and lint share one job: all three are static checks and
+  # need only the source, so one toolchain setup covers them.
+  lint:
+    runs-on: ubuntu-latest
+    # A hung step fails fast instead of holding a runner for the default six
+    # hours; every job here finishes in a few minutes.
+    timeout-minutes: 10
+    permissions:
+      # Read-only access is enough to check out the repository.
+      contents: read
+    env:
+      # Pinned explicitly so nothing in CI can reach a real device, whatever
+      # the code's default becomes.
+      MODE: mock
+    steps:
+      # Pinned to a full commit SHA, not a movable tag, so a compromised or
+      # re-pointed tag cannot change what runs here (this repo is public).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Do not leave the job token in .git/config: no later step pushes,
+          # so nothing needs it, and a compromised step cannot reuse it.
+          persist-credentials: false
+      # Pinned to a full commit SHA for the same reason as checkout.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Take the Go version from go.mod so CI never drifts from the module.
+          go-version-file: go.mod
+      - run: make fmt-check vet lint
+
+  # Unit and integration tests; the e2e suite is excluded and runs below.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      MODE: mock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test
+
+  # End-to-end tests through the same entry point main calls, with no
+  # hardware and no network beyond loopback.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      MODE: mock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test-e2e
+
+  # Proves the binary compiles; nothing runs it.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      MODE: mock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make build

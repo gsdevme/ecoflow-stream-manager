@@ -1,0 +1,22 @@
+// Package e2e_test drives the same entry point that main calls, end to end,
+// with no hardware, no network beyond loopback and no .env.
+package e2e_test
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/gsdevme/ecoflow-stream-manager/internal/cmd"
+)
+
+func TestHelpListsRootCommand(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := cmd.Run(t.Context(), []string{"--help"}, func(string) string { return "" }, &out, &errOut)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(out.String(), "ecoflow-stream-manager") {
+		t.Errorf("help missing binary name:\n%s", out.String())
+	}
+}
