@@ -80,12 +80,13 @@ runs with no hardware and no network, and anything new needs a mock path.
   `--eval` run arbitrary programs. An allowlisted command is not permission to
   break the rules: run nothing with `MODE=live`, and add no Makefile target or
   test that reads `.env` or writes to the device.
-- `git commit`, `git push`, `gh pr create|merge`, `go get` and `go install`
-  always prompt by design; do not work around the prompt.
+- `git commit`, `git push` and `gh pr create|merge` are allowed without a
+  prompt when run from the repo root. `go get` and `go install` always prompt
+  by design; do not work around the prompt.
 - A hook runs `gofmt -w` on every `.go` file after an edit (it needs `jq` and
   `gofmt` on `PATH`; if either is missing it does nothing). Run `git` from the
-  repo root without `-C`: the read-only git allow rules match only that form,
-  and commit and push prompt in either form.
+  repo root without `-C`: the git allow rules match only that form,
+  and commit and push with `-C` still prompt.
 - New dependencies need a stated reason.
 
 ## Device access
