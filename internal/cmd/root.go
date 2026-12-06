@@ -7,7 +7,9 @@ package cmd
 import (
 	"context"
 	"io"
+	"log/slog"
 
+	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
 	"github.com/spf13/cobra"
 )
 
@@ -40,4 +42,14 @@ func newRootCommand(_ func(string) string) *cobra.Command {
 			return c.Help()
 		},
 	}
+}
+
+// newLogger returns a logger writing to w at cfg.LogLevel, with a JSON handler
+// when cfg.LogFormat is "json" and a text handler otherwise.
+func newLogger(cfg *config.Config, w io.Writer) *slog.Logger {
+	opts := &slog.HandlerOptions{Level: cfg.LogLevel}
+	if cfg.LogFormat == "json" {
+		return slog.New(slog.NewJSONHandler(w, opts))
+	}
+	return slog.New(slog.NewTextHandler(w, opts))
 }
