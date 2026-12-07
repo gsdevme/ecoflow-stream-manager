@@ -144,3 +144,18 @@ func TestCaptureOutDirUnwritable(t *testing.T) {
 	}
 	assertAbsent(t, out)
 }
+
+func TestCaptureIgnoresServeVariables(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "f.json")
+	vars := map[string]string{"MODE": "mock", "HTTP_ADDR": "8080", "POLL_PACE": "2s"}
+	started, err := runCapture(t, vars, "capture", "--pace", "0", "--out", out)
+	if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	if !started {
+		t.Error("mock device not started")
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Errorf("fixture not written: %v", err)
+	}
+}
