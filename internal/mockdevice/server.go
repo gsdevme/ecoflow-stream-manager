@@ -13,7 +13,11 @@
 //
 // The server listens on 127.0.0.1 only. Options inject the failures tests
 // need: a delay, a dropped connection, an exception at an address and a
-// limit on concurrent connections.
+// limit on concurrent connections. Runtime controls change a running server:
+// SetWords merges new words into the map, SetDelay changes the delay,
+// DropNext drops the connection that sends the next request, and SetRefuse
+// closes every new connection at once. The mock stays a static map that
+// changes only when a test says so; it is not a simulator of the device.
 package mockdevice
 
 import (
@@ -49,8 +53,6 @@ const (
 // call Start, and Close it when done. Its methods are safe for concurrent
 // use.
 type Server struct {
-	words     map[uint16]uint16
-	delay     time.Duration
 	dropAfter int
 	failAt    map[uint16]uint8
 	maxConns  int
@@ -59,6 +61,10 @@ type Server struct {
 	wg   sync.WaitGroup
 
 	mu          sync.Mutex
+	words       map[uint16]uint16
+	delay       time.Duration
+	dropNext    bool
+	refuse      bool
 	ln          net.Listener
 	started     bool
 	closed      bool
@@ -114,18 +120,23 @@ func New(words map[uint16]uint16, opts ...Option) *Server {
 	if s.words == nil {
 		s.words = make(map[uint16]uint16)
 	}
+	dropWriteOnly(s.words)
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// dropWriteOnly deletes the addresses of write-only registers from words.
+func dropWriteOnly(words map[uint16]uint16) {
 	for r := range stream.All() {
 		if r.Access != stream.WriteOnly {
 			continue
 		}
 		for i := range r.Words {
-			delete(s.words, stream.WireAddress(r)+i)
+			delete(words, stream.WireAddress(r)+i)
 		}
 	}
-	for _, opt := range opts {
-		opt(s)
-	}
-	return s
 }
 
 // FromFixture returns a Server that serves the words of every successful
@@ -204,11 +215,47 @@ func (s *Server) FunctionCounts() map[uint8]int {
 }
 
 // Connections returns how many connections the server has accepted in
-// total, including those closed by WithMaxConnections.
+// total, including those closed by WithMaxConnections or SetRefuse.
 func (s *Server) Connections() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.connections
+}
+
+// SetWords merges words into the served map, keyed by wire address, so later
+// reads see them. Addresses of write-only registers are skipped, as in New.
+func (s *Server) SetWords(words map[uint16]uint16) {
+	merged := maps.Clone(words)
+	dropWriteOnly(merged)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.Copy(s.words, merged)
+}
+
+// SetDelay makes the server wait d before every later response; zero or
+// negative means no wait. A wait already in progress keeps its duration.
+func (s *Server) SetDelay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delay = d
+}
+
+// DropNext makes the server close, without answering, the connection that
+// sends the next request. The drop happens once and is independent of
+// WithDropAfter.
+func (s *Server) DropNext() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dropNext = true
+}
+
+// SetRefuse with on true makes the server close every newly accepted
+// connection at once, without reading from it; each still counts in
+// Connections. False serves new connections again; open ones are untouched.
+func (s *Server) SetRefuse(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuse = on
 }
 
 // accept accepts connections until the listener is closed, handing each one
@@ -230,13 +277,14 @@ func (s *Server) accept() {
 	}
 }
 
-// track counts conn and records it as open, unless the server is closed or
-// at its connection limit. It returns whether conn should be served.
+// track counts conn and records it as open, unless the server is closed,
+// refusing connections or at its connection limit. It returns whether conn
+// should be served.
 func (s *Server) track(conn net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.connections++
-	if s.closed || (s.maxConns > 0 && len(s.conns) >= s.maxConns) {
+	if s.closed || s.refuse || (s.maxConns > 0 && len(s.conns) >= s.maxConns) {
 		return false
 	}
 	s.conns[conn] = struct{}{}
@@ -280,12 +328,17 @@ func (s *Server) serve(conn net.Conn) {
 }
 
 // record counts a request with function code fn and reports whether its
-// connection is to be dropped instead of answered.
+// connection is to be dropped instead of answered, by DropNext or
+// WithDropAfter.
 func (s *Server) record(fn uint8) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.functions[fn]++
 	s.requests++
+	if s.dropNext {
+		s.dropNext = false
+		return true
+	}
 	if !s.dropped && s.dropAfter >= 0 && s.requests > s.dropAfter {
 		s.dropped = true
 		return true
@@ -293,13 +346,16 @@ func (s *Server) record(fn uint8) bool {
 	return false
 }
 
-// wait sleeps for the configured delay and reports false if the server
-// closed first.
+// wait sleeps for the delay set when it is called and reports false if the
+// server closed first.
 func (s *Server) wait() bool {
-	if s.delay <= 0 {
+	s.mu.Lock()
+	d := s.delay
+	s.mu.Unlock()
+	if d <= 0 {
 		return true
 	}
-	t := time.NewTimer(s.delay)
+	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
@@ -311,6 +367,8 @@ func (s *Server) wait() bool {
 
 // respond returns the response PDU for a request PDU.
 func (s *Server) respond(pdu []byte) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fn := pdu[0]
 	if fn != funcReadHolding {
 		return []byte{fn | exceptionBit, excIllegalFunction}
