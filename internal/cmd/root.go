@@ -26,8 +26,10 @@ func Run(ctx context.Context, args []string, getenv func(string) string, stdout,
 }
 
 // Hooks are test seams into the command tree. The zero Hooks is what Run
-// uses: the mock device serves [mockdevice.Synthetic] with no options. Every
-// field applies to MODE=mock only.
+// uses: the mock device serves [mockdevice.Synthetic] with no options.
+// MockWords, MockOptions and OnMock apply to MODE=mock only; OnServe is
+// called in both modes with the bound HTTP address, after the bind and
+// before serving.
 type Hooks struct {
 	// MockWords replaces the words the mock device serves; nil means
 	// [mockdevice.Synthetic], and a non-nil empty map serves nothing.
@@ -37,6 +39,9 @@ type Hooks struct {
 	// OnMock, when set, is called with the mock device once it is listening
 	// and before anything dials it.
 	OnMock func(*mockdevice.Server)
+	// OnServe, when set, is called by serve with the address its HTTP
+	// listener is bound to.
+	OnServe func(httpAddr string)
 }
 
 // RunWith is Run with test hooks. It exists for tests; main calls Run.
@@ -54,13 +59,14 @@ func RunWith(ctx context.Context, args []string, getenv func(string) string, std
 func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 	root := &cobra.Command{
 		Use:           binaryName,
-		Short:         "Read-only tooling for the EcoFlow Stream AC 5000 over local Modbus TCP (MQTT bridge planned)",
+		Short:         "Read-only tooling and status page for the EcoFlow Stream AC 5000 over local Modbus TCP (MQTT bridge planned)",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE:          runRoot,
 	}
 	root.AddCommand(newCaptureCommand(getenv, hooks))
+	root.AddCommand(newServeCommand(getenv, hooks))
 	return root
 }
 

@@ -1,0 +1,190 @@
+// The serve command composes the daemon: it loads the config, guards the
+// real device behind MODE=live plus --live, starts the mock device in mock
+// mode, binds the HTTP listener, then runs the poller and the read-only
+// status page until the context is cancelled. Once serving, every exit,
+// clean or not, takes one teardown path: stop the poller and wait for it (it
+// closes the device connection), shut down HTTP, close the mock; an exit
+// before serving closes only what was started. The device address is never
+// logged, rendered or put in an error.
+
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/modbus"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/poller"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
+	"github.com/spf13/cobra"
+)
+
+// httpShutdownTimeout bounds the graceful HTTP shutdown once serve stops.
+const httpShutdownTimeout = 5 * time.Second
+
+// serveFlags holds the serve command's flags.
+type serveFlags struct {
+	live bool
+}
+
+// serveCommand holds what the serve subcommand needs when it runs: where its
+// configuration comes from, the test hooks, and the flags cobra parses into
+// it before RunE is called.
+type serveCommand struct {
+	getenv func(string) string
+	hooks  Hooks
+	flags  serveFlags
+}
+
+// runE is the serve command's RunE. It hands the parsed flags and the
+// command's context and writers to runServe.
+func (sc *serveCommand) runE(c *cobra.Command, _ []string) error {
+	return runServe(c.Context(), sc.getenv, c.OutOrStdout(), c.ErrOrStderr(), sc.flags, sc.hooks)
+}
+
+// newServeCommand returns the serve subcommand. getenv supplies the
+// configuration and hooks the mock device and the HTTP bind.
+func newServeCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
+	sc := &serveCommand{getenv: getenv, hooks: hooks}
+	c := &cobra.Command{
+		Use:   "serve",
+		Short: "Poll the device and serve a read-only status page",
+		Long: `Serve polls the device with Modbus function 03 only, tier by tier, and
+serves a read-only status page on HTTP_ADDR until interrupted: / is the
+status page, /healthz answers while the process runs and /readyz answers 200
+once the identity has been read and the fast tier is fresh.
+
+In MODE=mock it polls a synthetic device on loopback. Polling the real
+device needs both MODE=live and the --live flag.`,
+		Args: cobra.NoArgs,
+		RunE: sc.runE,
+	}
+	c.Flags().BoolVar(&sc.flags.live, "live", false, "poll the real device; also requires MODE=live")
+	return c
+}
+
+// runServe runs the daemon until ctx is cancelled, then returns nil; it
+// returns an error if the config or mode guard fails, the poller cannot be
+// built, the HTTP address cannot be bound, or the HTTP server fails. The
+// config and the guard are checked before any listener or dial, and the
+// HTTP address is bound before the poller starts. stdout is unused: serve
+// writes only log lines, to stderr.
+func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writer, fl serveFlags, hooks Hooks) error {
+	cfg, err := config.LoadServe(getenv)
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	if err := checkMode("serve", cfg.Mode, fl.live); err != nil {
+		return err
+	}
+	log := newLogger(cfg, stderr)
+	log.InfoContext(ctx, "serve starting", "config", cfg)
+
+	var addr string
+	if cfg.Mode == config.ModeMock {
+		mock, err := startMock("serve", hooks)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = mock.Close() }()
+		addr = mock.Addr()
+	} else {
+		addr = cfg.DeviceAddr()
+	}
+
+	p, err := poller.New(poller.Options{
+		Dial:         dialFunc(addr, cfg.DeviceUnitID, cfg.DeviceTimeout),
+		FastInterval: cfg.PollFastInterval,
+		SlowInterval: cfg.PollSlowInterval,
+		Pace:         cfg.PollPace,
+		Log:          log,
+	})
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("serve: listen: %w", err)
+	}
+	log.InfoContext(ctx, "serve listening", "http_addr", ln.Addr().String())
+	if hooks.OnServe != nil {
+		hooks.OnServe(ln.Addr().String())
+	}
+
+	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{Mode: string(cfg.Mode), Started: time.Now()}), log)
+	serveErr := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+		}
+	}()
+	defer shutdownHTTP(ctx, srv, log)
+
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { p.Run(pollCtx) })
+	defer func() {
+		stopPoll()
+		wg.Wait()
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.InfoContext(ctx, "serve stopping")
+		return nil
+	case err := <-serveErr:
+		return fmt.Errorf("serve: http: %w", err)
+	}
+}
+
+// newHTTPServer returns an HTTP server for h with bounded timeouts and
+// header size, whose request contexts derive from ctx and whose internal
+// errors go to log at Warn.
+func newHTTPServer(ctx context.Context, h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+}
+
+// shutdownHTTP shuts srv down gracefully within httpShutdownTimeout. ctx is
+// usually already cancelled, so the timeout derives from it without its
+// cancellation. If the graceful shutdown fails, srv is closed and the
+// failure logged; serve's result does not change.
+func shutdownHTTP(ctx context.Context, srv *http.Server, log *slog.Logger) {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		_ = srv.Close()
+		log.WarnContext(ctx, "http shutdown failed", "err", err)
+	}
+}
+
+// dialFunc returns the poller's DialFunc: each call opens a Modbus TCP
+// connection to addr with unitID and timeout. modbus.Dial's errors and the
+// client's read errors never name addr. On error the Conn is a literal nil,
+// never a typed-nil *modbus.Client.
+func dialFunc(addr string, unitID uint8, timeout time.Duration) poller.DialFunc {
+	return func(ctx context.Context) (poller.Conn, error) {
+		c, err := modbus.Dial(ctx, addr, unitID, timeout)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+}
