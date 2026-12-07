@@ -11,7 +11,9 @@ import (
 	"maps"
 	"math"
 	"net"
+	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -416,5 +418,158 @@ func TestAddr(t *testing.T) {
 	addr := start(t, s)
 	if got := s.Addr(); got != addr {
 		t.Errorf("Addr = %q, want %q from Start", got, addr)
+	}
+}
+
+// dialWith connects a modbus.Client to addr with the given exchange timeout
+// and closes it when the test ends.
+func dialWith(t *testing.T, addr string, timeout time.Duration) *modbus.Client {
+	t.Helper()
+	c, err := modbus.Dial(t.Context(), addr, testUnit, timeout)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// readOne reads one register at addr and fails the test on error.
+func readOne(t *testing.T, c *modbus.Client, addr uint16) uint16 {
+	t.Helper()
+	got, err := c.ReadHolding(t.Context(), addr, 1)
+	if err != nil {
+		t.Fatalf("ReadHolding(%d): %v", addr, err)
+	}
+	return got[0]
+}
+
+func TestSetWordsMerges(t *testing.T) {
+	const soc uint16 = 40527
+	freq, ok := stream.ByName("inverter_frequency")
+	if !ok {
+		t.Fatal("inverter_frequency not in the table")
+	}
+	other := stream.WireAddress(freq)
+	words := Synthetic()
+	s := New(words)
+	c := dial(t, start(t, s))
+
+	if got := readOne(t, c, soc); got != 57 {
+		t.Fatalf("system_soc = %d, want 57", got)
+	}
+	s.SetWords(map[uint16]uint16{soc: 80})
+	if got := readOne(t, c, soc); got != 80 {
+		t.Fatalf("system_soc after SetWords = %d, want 80", got)
+	}
+	if got := readOne(t, c, other); got != words[other] {
+		t.Fatalf("word %d = %#04x, want unchanged %#04x", other, got, words[other])
+	}
+
+	s.SetWords(map[uint16]uint16{40608: 1})
+	_, err := c.ReadHolding(t.Context(), 40608, 1)
+	wantException(t, err, 2)
+}
+
+func TestSetDelay(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	s := New(map[uint16]uint16{100: 0xAAAA})
+	addr := start(t, s)
+
+	s.SetDelay(300 * time.Millisecond)
+	slow := dialWith(t, addr, timeout)
+	if _, err := slow.ReadHolding(t.Context(), 100, 1); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("delayed read error = %v, want os.ErrDeadlineExceeded", err)
+	}
+
+	s.SetDelay(0)
+	fast := dialWith(t, addr, timeout)
+	if got := readOne(t, fast, 100); got != 0xAAAA {
+		t.Fatalf("read after SetDelay(0) = %#04x, want 0xaaaa", got)
+	}
+}
+
+func TestDropNext(t *testing.T) {
+	s := New(map[uint16]uint16{100: 0xAAAA})
+	addr := start(t, s)
+	c := dial(t, addr)
+	readOne(t, c, 100)
+
+	s.DropNext()
+	if _, err := c.ReadHolding(t.Context(), 100, 1); err == nil {
+		t.Fatal("read after DropNext succeeded, want an error from the dropped connection")
+	}
+
+	fresh := dial(t, addr)
+	for range 3 {
+		readOne(t, fresh, 100)
+	}
+	if got := s.Connections(); got != 2 {
+		t.Fatalf("Connections = %d, want 2", got)
+	}
+}
+
+func TestSetRefuse(t *testing.T) {
+	s := New(map[uint16]uint16{100: 0xAAAA})
+	addr := start(t, s)
+
+	s.SetRefuse(true)
+	refused := dial(t, addr)
+	if _, err := refused.ReadHolding(t.Context(), 100, 1); err == nil {
+		t.Fatal("read on a refused connection succeeded, want an error")
+	}
+	if got := s.Connections(); got != 1 {
+		t.Fatalf("Connections = %d, want 1", got)
+	}
+
+	s.SetRefuse(false)
+	readOne(t, dial(t, addr), 100)
+	if got := s.Connections(); got != 2 {
+		t.Fatalf("Connections = %d, want 2", got)
+	}
+}
+
+func TestControlsConcurrent(t *testing.T) {
+	s := New(map[uint16]uint16{100: 0xAAAA})
+	addr := start(t, s)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := uint16(0); ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s.SetWords(map[uint16]uint16{100: i})
+			s.SetDelay(time.Duration(i%2) * time.Millisecond)
+			s.SetRefuse(i%5 == 0)
+			if i%7 == 0 {
+				s.DropNext()
+			}
+		}
+	})
+
+	for range 50 {
+		c, err := modbus.Dial(t.Context(), addr, testUnit, testTimeout)
+		if err != nil {
+			continue
+		}
+		_, _ = c.ReadHolding(t.Context(), 100, 1)
+		_ = c.Close()
+	}
+	close(stop)
+	wg.Wait()
+
+	s.SetRefuse(false)
+	s.SetDelay(0)
+	s.SetWords(map[uint16]uint16{100: 0xBBBB})
+	c := dial(t, addr)
+	got, err := c.ReadHolding(t.Context(), 100, 1)
+	if err != nil {
+		got, err = dial(t, addr).ReadHolding(t.Context(), 100, 1)
+	}
+	if err != nil || got[0] != 0xBBBB {
+		t.Fatalf("read after the controls settled = %v, %v; want [0xbbbb]", got, err)
 	}
 }
