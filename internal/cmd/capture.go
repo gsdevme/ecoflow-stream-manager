@@ -82,7 +82,7 @@ func runCapture(ctx context.Context, getenv func(string) string, stdout, stderr 
 	if err != nil {
 		return fmt.Errorf("capture: %w", err)
 	}
-	if err := checkMode(cfg.Mode, fl.live); err != nil {
+	if err := checkMode("capture", cfg.Mode, fl.live); err != nil {
 		return err
 	}
 	if fl.pace < 0 {
@@ -97,7 +97,7 @@ func runCapture(ctx context.Context, getenv func(string) string, stdout, stderr 
 	synthetic := cfg.Mode == config.ModeMock
 	var addr string
 	if synthetic {
-		srv, err := startMock(hooks)
+		srv, err := startMock("capture", hooks)
 		if err != nil {
 			return err
 		}
@@ -152,13 +152,13 @@ func interrupted(err error) error {
 }
 
 // checkMode is the two-key guard on the real device: MODE=live and --live
-// must be given together.
-func checkMode(mode config.Mode, live bool) error {
+// must be given together. cmd is the command name that prefixes the error.
+func checkMode(cmd string, mode config.Mode, live bool) error {
 	switch {
 	case mode == config.ModeLive && !live:
-		return errors.New("capture: MODE=live also requires the --live flag")
+		return fmt.Errorf("%s: MODE=live also requires the --live flag", cmd)
 	case live && mode != config.ModeLive:
-		return errors.New("capture: --live requires MODE=live")
+		return fmt.Errorf("%s: --live requires MODE=live", cmd)
 	}
 	return nil
 }
@@ -197,15 +197,16 @@ func checkOut(out string) error {
 }
 
 // startMock starts the mock device that hooks describe on loopback and
-// passes it to hooks.OnMock.
-func startMock(hooks Hooks) (*mockdevice.Server, error) {
+// passes it to hooks.OnMock. cmd is the command name that prefixes the
+// error.
+func startMock(cmd string, hooks Hooks) (*mockdevice.Server, error) {
 	words := hooks.MockWords
 	if words == nil {
 		words = mockdevice.Synthetic()
 	}
 	srv := mockdevice.New(words, hooks.MockOptions...)
 	if _, err := srv.Start(); err != nil {
-		return nil, fmt.Errorf("capture: start mock device: %w", err)
+		return nil, fmt.Errorf("%s: start mock device: %w", cmd, err)
 	}
 	if hooks.OnMock != nil {
 		hooks.OnMock(srv)
