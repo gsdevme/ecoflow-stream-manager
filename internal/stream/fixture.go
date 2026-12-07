@@ -210,21 +210,14 @@ func redactRead(r *Read) {
 	r.Words = formatWords(masked)
 }
 
-// mask returns the redacted form of words read from sensitive register reg.
+// mask returns the redacted form of words read from sensitive register reg,
+// as [Masked] applied to their decoded value.
 func mask(reg Register, words []uint16) ([]uint16, error) {
-	if reg.Type != String {
-		return make([]uint16, len(words)), nil
-	}
 	v, err := Decode(reg, words)
 	if err != nil {
 		return nil, err
 	}
-	b := []byte(v.Text)
-	for i := serialPrefix; i < len(b); i++ {
-		b[i] = 'X'
-	}
-	v.Text = string(b)
-	return Encode(reg, v)
+	return Encode(reg, Masked(reg, v))
 }
 
 // touchesSensitive reports whether the n words starting at addr overlap any
