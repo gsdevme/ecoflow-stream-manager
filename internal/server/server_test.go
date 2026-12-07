@@ -1,0 +1,258 @@
+package server_test
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
+)
+
+// t0 is the fixed time every block of the test snapshot was read at.
+var t0 = time.Date(2026, 12, 7, 10, 5, 0, 0, time.UTC)
+
+// skippedBlock is the slow block the test snapshot leaves never read.
+const skippedBlock = 45633
+
+// fakeSource serves one fixed snapshot.
+type fakeSource struct{ snap *telemetry.Snapshot }
+
+// Snapshot returns the fixed snapshot.
+func (f fakeSource) Snapshot() *telemetry.Snapshot { return f.snap }
+
+// testOptions is the server options of every test: mock mode, started an
+// hour before t0, with the clock two seconds after t0.
+func testOptions() server.Options {
+	return server.Options{
+		Mode:    "mock",
+		Started: t0.Add(-time.Hour),
+		Now:     func() time.Time { return t0.Add(2 * time.Second) },
+	}
+}
+
+// testSnapshot decodes the synthetic device, with values overridden by name,
+// into a ready snapshot read at t0, except for the block at skippedBlock.
+func testSnapshot(t *testing.T, overrides map[string]stream.Value) *telemetry.Snapshot {
+	t.Helper()
+	words := mockdevice.Synthetic()
+	for name, v := range overrides {
+		reg, ok := stream.ByName(name)
+		if !ok {
+			t.Fatalf("no register %q", name)
+		}
+		v.Type = reg.Type
+		encoded, err := stream.Encode(reg, v)
+		if err != nil {
+			t.Fatalf("Encode %s: %v", name, err)
+		}
+		for i, w := range encoded {
+			words[stream.WireAddress(reg)+uint16(i)] = w
+		}
+	}
+	plan, err := stream.PollPlan()
+	if err != nil {
+		t.Fatalf("PollPlan: %v", err)
+	}
+	table := telemetry.NewTable(plan)
+	for _, b := range plan {
+		if b.Span.Start == skippedBlock {
+			continue
+		}
+		span := make([]uint16, b.Span.Count)
+		for i := range span {
+			span[i] = words[b.Span.Start+uint16(i)]
+		}
+		fields, err := stream.DecodeSpan(b.Span, span)
+		if err != nil {
+			t.Fatalf("DecodeSpan %v: %v", b.Span, err)
+		}
+		table.Update(fields, t0)
+	}
+	rows := table.Rows()
+	return &telemetry.Snapshot{
+		At:      t0,
+		Rows:    rows,
+		Reading: telemetry.Build(rows),
+		Tiers: []telemetry.TierStatus{
+			{Tier: stream.TierIdentity, LastComplete: t0, Passes: 1},
+			{Tier: stream.TierFast, Interval: 5 * time.Second, LastComplete: t0, Passes: 1},
+			{Tier: stream.TierSlow, Interval: time.Minute, LastComplete: t0, Passes: 1},
+		},
+		IdentityRead: true,
+		Link:         telemetry.Link{State: telemetry.LinkConnected, Since: t0.Add(-time.Minute), Connections: 1},
+	}
+}
+
+// get issues method on path against a server for snap and returns the
+// response with its body read.
+func get(t *testing.T, snap *telemetry.Snapshot, method, path string) (*http.Response, string) {
+	t.Helper()
+	srv := httptest.NewServer(server.NewServer(slog.New(slog.DiscardHandler), fakeSource{snap}, testOptions()))
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	return resp, string(body)
+}
+
+// statusPage returns the body of GET / for snap, failing unless it is 200.
+func statusPage(t *testing.T, snap *telemetry.Snapshot) string {
+	t.Helper()
+	resp, body := get(t, snap, http.MethodGet, "/")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
+	}
+	return body
+}
+
+func TestRoutes(t *testing.T) {
+	snap := testSnapshot(t, nil)
+	tests := []struct {
+		name, method, path string
+		code               int
+		contentType        string
+		body               string
+	}{
+		{"status", http.MethodGet, "/", 200, "text/html; charset=utf-8", ""},
+		{"healthz", http.MethodGet, "/healthz", 200, "text/plain; charset=utf-8", "ok\n"},
+		{"readyz", http.MethodGet, "/readyz", 200, "text/plain; charset=utf-8", "ready\n"},
+		{"unknown path", http.MethodGet, "/nope", 404, "", ""},
+		{"no index alias", http.MethodGet, "/index.html", 404, "", ""},
+		{"wrong method", http.MethodPost, "/healthz", 405, "", ""},
+	}
+	headers := map[string]string{
+		"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+		"X-Content-Type-Options":  "nosniff",
+		"Cache-Control":           "no-store",
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, body := get(t, snap, tt.method, tt.path)
+			if resp.StatusCode != tt.code {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tt.code)
+			}
+			if tt.contentType != "" {
+				if got := resp.Header.Get("Content-Type"); got != tt.contentType {
+					t.Errorf("Content-Type = %q, want %q", got, tt.contentType)
+				}
+			}
+			if tt.body != "" && body != tt.body {
+				t.Errorf("body = %q, want %q", body, tt.body)
+			}
+			for k, want := range headers {
+				if got := resp.Header.Get(k); got != want {
+					t.Errorf("%s = %q, want %q", k, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestReadyzReasons(t *testing.T) {
+	notIdentity := testSnapshot(t, nil)
+	notIdentity.IdentityRead = false
+	stale := testSnapshot(t, nil)
+	stale.Tiers[1].LastComplete = t0.Add(2*time.Second - 42*time.Second)
+
+	tests := []struct {
+		name string
+		snap *telemetry.Snapshot
+		body string
+	}{
+		{"identity not read", notIdentity, "not ready: identity not read\n"},
+		{"fast tier stale", stale, "not ready: fast tier stale 42s\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp, body := get(t, tt.snap, http.MethodGet, "/readyz")
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("status = %d, want 503", resp.StatusCode)
+			}
+			if body != tt.body {
+				t.Errorf("body = %q, want %q", body, tt.body)
+			}
+			if got := resp.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+				t.Errorf("Content-Type = %q", got)
+			}
+		})
+	}
+}
+
+func TestStatusRefreshTag(t *testing.T) {
+	body := statusPage(t, testSnapshot(t, nil))
+	if want := `<meta http-equiv="refresh" content="5">`; !strings.Contains(body, want) {
+		t.Errorf("body lacks %s", want)
+	}
+}
+
+func TestStatusEscapesDeviceText(t *testing.T) {
+	snap := testSnapshot(t, map[string]stream.Value{"manufacturer": {Text: "<script>alert(1"}})
+	body := statusPage(t, snap)
+	if strings.Contains(body, "<script") {
+		t.Error("body contains an unescaped <script")
+	}
+	if n := strings.Count(body, "&lt;script&gt;alert(1"); n < 2 {
+		t.Errorf("escaped manufacturer appears %d times, want it in the typed and the raw table", n)
+	}
+}
+
+func TestStatusMasksSerial(t *testing.T) {
+	body := statusPage(t, testSnapshot(t, nil))
+	if !strings.Contains(body, "ES22XXXXXXXXXXXX") {
+		t.Error("body lacks the masked serial")
+	}
+	if strings.Contains(body, "SYNTH0000001") {
+		t.Error("body contains the full serial")
+	}
+}
+
+func TestStatusShowsNeverReadAndDash(t *testing.T) {
+	snap := testSnapshot(t, nil)
+	snap.Reading.Grid.OnGrid = nil
+	body := statusPage(t, snap)
+	for _, want := range []string{"never read", "—"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q", want)
+		}
+	}
+}
+
+func TestStatusShowsTypedAndRaw(t *testing.T) {
+	body := statusPage(t, testSnapshot(t, nil))
+	battery := strings.Index(body, "Battery")
+	if battery < 0 {
+		t.Fatal("body lacks the Battery section")
+	}
+	row := body[battery:]
+	label := strings.Index(row, "State of charge")
+	if label < 0 {
+		t.Fatal("Battery section lacks the State of charge row")
+	}
+	row = row[label:]
+	row = row[:strings.Index(row, "</tr>")]
+	if !strings.Contains(row, "57") {
+		t.Errorf("State of charge row %q lacks 57", row)
+	}
+	for _, want := range []string{"battery_power", "EcoFlow", "mock", "connected"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q", want)
+		}
+	}
+}
