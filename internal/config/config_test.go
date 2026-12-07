@@ -42,6 +42,11 @@ func TestLoadDefaults(t *testing.T) {
 		DeviceTimeout: 5 * time.Second,
 		LogLevel:      slog.LevelInfo,
 		LogFormat:     "text",
+
+		PollFastInterval: 5 * time.Second,
+		PollSlowInterval: time.Minute,
+		PollPace:         100 * time.Millisecond,
+		HTTPAddr:         ":8080",
 	}
 	if *cfg != want {
 		t.Errorf("Load(empty) = %+v, want %+v", *cfg, want)
@@ -69,6 +74,11 @@ func TestLoadParsesLiveValues(t *testing.T) {
 		DeviceTimeout: 750 * time.Millisecond,
 		LogLevel:      slog.LevelDebug,
 		LogFormat:     "json",
+
+		PollFastInterval: 5 * time.Second,
+		PollSlowInterval: time.Minute,
+		PollPace:         100 * time.Millisecond,
+		HTTPAddr:         ":8080",
 	}
 	if *cfg != want {
 		t.Errorf("Load = %+v, want %+v", *cfg, want)
@@ -193,5 +203,120 @@ func TestConfigNeverLogsHost(t *testing.T) {
 				t.Errorf("output does not redact the host:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestLoadServePollAndHTTP(t *testing.T) {
+	cfg, err := config.LoadServe(env(map[string]string{
+		"POLL_FAST_INTERVAL": "2s",
+		"POLL_SLOW_INTERVAL": "1h",
+		"POLL_PACE":          "0",
+		"HTTP_ADDR":          "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	if cfg.PollFastInterval != 2*time.Second {
+		t.Errorf("PollFastInterval = %v, want 2s", cfg.PollFastInterval)
+	}
+	if cfg.PollSlowInterval != time.Hour {
+		t.Errorf("PollSlowInterval = %v, want 1h", cfg.PollSlowInterval)
+	}
+	if cfg.PollPace != 0 {
+		t.Errorf("PollPace = %v, want 0", cfg.PollPace)
+	}
+	if cfg.HTTPAddr != "127.0.0.1:0" {
+		t.Errorf("HTTPAddr = %q, want 127.0.0.1:0", cfg.HTTPAddr)
+	}
+}
+
+// pollAndHTTPInvalid is each invalid value of a serve-only variable.
+var pollAndHTTPInvalid = []struct{ key, val string }{
+	{"POLL_FAST_INTERVAL", "1s"},
+	{"POLL_FAST_INTERVAL", "1999ms"},
+	{"POLL_FAST_INTERVAL", "61s"},
+	{"POLL_FAST_INTERVAL", "fast"},
+	{"POLL_SLOW_INTERVAL", "4s"},
+	{"POLL_SLOW_INTERVAL", "61m"},
+	{"POLL_PACE", "-1ms"},
+	{"POLL_PACE", "1001ms"},
+	{"HTTP_ADDR", "8080"},
+	{"HTTP_ADDR", ":http"},
+	{"HTTP_ADDR", ":65536"},
+}
+
+func TestLoadServePollAndHTTPInvalid(t *testing.T) {
+	for _, tc := range pollAndHTTPInvalid {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			cfg, err := config.LoadServe(env(map[string]string{tc.key: tc.val}))
+			if cfg != nil {
+				t.Errorf("LoadServe returned config %v, want nil", cfg)
+			}
+			wantErrMentions(t, err, tc.key)
+		})
+	}
+}
+
+func TestLoadIgnoresServeVariables(t *testing.T) {
+	for _, tc := range pollAndHTTPInvalid {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			cfg, err := config.Load(env(map[string]string{tc.key: tc.val}))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.PollFastInterval != 5*time.Second || cfg.PollSlowInterval != time.Minute ||
+				cfg.PollPace != 100*time.Millisecond || cfg.HTTPAddr != ":8080" {
+				t.Errorf("Load = %+v, want the serve-only defaults", *cfg)
+			}
+		})
+	}
+}
+
+func TestLoadServeSlowBelowFast(t *testing.T) {
+	_, err := config.LoadServe(env(map[string]string{
+		"POLL_FAST_INTERVAL": "30s",
+		"POLL_SLOW_INTERVAL": "20s",
+	}))
+	wantErrMentions(t, err, "POLL_SLOW_INTERVAL")
+}
+
+func TestLoadServeValidatedInMockMode(t *testing.T) {
+	_, err := config.LoadServe(env(map[string]string{
+		"MODE":      "mock",
+		"POLL_PACE": "2s",
+	}))
+	wantErrMentions(t, err, "POLL_PACE")
+}
+
+func TestLoadServeJoinsAllErrors(t *testing.T) {
+	cfg, err := config.LoadServe(env(map[string]string{
+		"LOG_LEVEL": "verbose",
+		"HTTP_ADDR": "8080",
+		"POLL_PACE": "2s",
+	}))
+	if cfg != nil {
+		t.Errorf("LoadServe returned config %v, want nil", cfg)
+	}
+	wantErrMentions(t, err, "LOG_LEVEL", "HTTP_ADDR", "POLL_PACE")
+}
+
+func TestLogValueIncludesPollAndHTTP(t *testing.T) {
+	cfg, err := config.Load(env(nil))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "config", cfg)
+	out := buf.String()
+	for _, want := range []string{
+		"poll_fast_interval=5s",
+		"poll_slow_interval=1m0s",
+		"poll_pace=100ms",
+		"http_addr=:8080",
+		"device_host=REDACTED",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log output does not contain %s:\n%s", want, out)
+		}
 	}
 }

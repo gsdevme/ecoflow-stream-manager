@@ -1,7 +1,7 @@
 // Package config loads and validates the daemon's configuration from
-// environment variables, the set documented in .env.dist. Load takes a lookup
-// function rather than reading the process environment, so callers decide
-// where values come from and tests never touch .env.
+// environment variables, the set documented in .env.dist. Load and LoadServe
+// take a lookup function rather than reading the process environment, so
+// callers decide where values come from and tests never touch .env.
 //
 // The device host never leaves the environment: a Config logs and formats it
 // as REDACTED, and no validation error quotes it.
@@ -34,11 +34,23 @@ const (
 	defaultDeviceTimeout = 5 * time.Second
 	defaultLogFormat     = "text"
 	redacted             = "REDACTED"
+
+	defaultPollFastInterval = 5 * time.Second
+	defaultPollSlowInterval = time.Minute
+	defaultPollPace         = 100 * time.Millisecond
+	defaultHTTPAddr         = ":8080"
+
+	minPollFastInterval = 2 * time.Second
+	maxPollFastInterval = time.Minute
+	maxPollSlowInterval = time.Hour
+	maxPollPace         = time.Second
 )
 
 // Config is the validated configuration. DEVICE_* values are read only in
 // ModeLive; in ModeMock the device fields hold their defaults and DeviceHost
-// is empty.
+// is empty. The POLL_* intervals and pace, and HTTP_ADDR, the status page's
+// listen address, are used only by serve: [LoadServe] reads them in every
+// mode, and [Load] leaves their defaults in place.
 type Config struct {
 	Mode          Mode
 	DeviceHost    string
@@ -47,12 +59,43 @@ type Config struct {
 	DeviceTimeout time.Duration
 	LogLevel      slog.Level
 	LogFormat     string
+
+	PollFastInterval time.Duration
+	PollSlowInterval time.Duration
+	PollPace         time.Duration
+	HTTPAddr         string
 }
 
-// Load reads the configuration through getenv, applying a default for every
-// unset or empty variable. It reports every problem at once, joined with
-// errors.Join, and returns a nil Config if there is any.
+// Load reads the configuration every command uses through getenv, applying a
+// default for every unset or empty variable. It neither reads nor validates
+// the serve-only variables (POLL_FAST_INTERVAL, POLL_SLOW_INTERVAL,
+// POLL_PACE, HTTP_ADDR), whose fields keep their defaults, so a command that
+// does not use them is not refused over them. It reports every problem at
+// once, joined with errors.Join, and returns a nil Config if there is any.
 func Load(getenv func(string) string) (*Config, error) {
+	cfg, errs := load(getenv)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// LoadServe reads what [Load] reads and also the serve-only variables, with
+// the same defaults and rules in every mode. It reports every problem, of
+// either set, at once, joined with errors.Join, and returns a nil Config if
+// there is any.
+func LoadServe(getenv func(string) string) (*Config, error) {
+	cfg, errs := load(getenv)
+	errs = append(errs, cfg.loadPolling(getenv)...)
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// load reads the variables every command uses into a Config holding every
+// default, and returns it with one error per invalid variable.
+func load(getenv func(string) string) (*Config, []error) {
 	cfg := &Config{
 		Mode:          ModeMock,
 		DevicePort:    defaultDevicePort,
@@ -60,6 +103,11 @@ func Load(getenv func(string) string) (*Config, error) {
 		DeviceTimeout: defaultDeviceTimeout,
 		LogLevel:      slog.LevelInfo,
 		LogFormat:     defaultLogFormat,
+
+		PollFastInterval: defaultPollFastInterval,
+		PollSlowInterval: defaultPollSlowInterval,
+		PollPace:         defaultPollPace,
+		HTTPAddr:         defaultHTTPAddr,
 	}
 	var errs []error
 
@@ -88,11 +136,7 @@ func Load(getenv func(string) string) (*Config, error) {
 			errs = append(errs, fmt.Errorf("LOG_FORMAT %q: want text or json", v))
 		}
 	}
-
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
-	}
-	return cfg, nil
+	return cfg, errs
 }
 
 // loadDevice reads the DEVICE_* variables into c and returns one error per
@@ -132,6 +176,65 @@ func (c *Config) loadDevice(getenv func(string) string) []error {
 	return errs
 }
 
+// loadPolling reads the POLL_* variables and HTTP_ADDR into c and returns one
+// error per invalid variable. POLL_SLOW_INTERVAL is bounded below by the
+// effective fast interval: the parsed POLL_FAST_INTERVAL, or its default when
+// that is unset or invalid.
+func (c *Config) loadPolling(getenv func(string) string) []error {
+	var errs []error
+
+	if v := getenv("POLL_FAST_INTERVAL"); v != "" {
+		if d, ok := parseDurationIn(v, minPollFastInterval, maxPollFastInterval); ok {
+			c.PollFastInterval = d
+		} else {
+			errs = append(errs, fmt.Errorf("POLL_FAST_INTERVAL %q: want a Go duration from 2s to 1m0s", v))
+		}
+	}
+	if v := getenv("POLL_SLOW_INTERVAL"); v != "" {
+		if d, ok := parseDurationIn(v, c.PollFastInterval, maxPollSlowInterval); ok {
+			c.PollSlowInterval = d
+		} else {
+			errs = append(errs, fmt.Errorf("POLL_SLOW_INTERVAL %q: want a Go duration from POLL_FAST_INTERVAL to 1h0m0s", v))
+		}
+	}
+	if v := getenv("POLL_PACE"); v != "" {
+		if d, ok := parseDurationIn(v, 0, maxPollPace); ok {
+			c.PollPace = d
+		} else {
+			errs = append(errs, fmt.Errorf("POLL_PACE %q: want a Go duration from 0s to 1s", v))
+		}
+	}
+	if v := getenv("HTTP_ADDR"); v != "" {
+		if isListenAddr(v) {
+			c.HTTPAddr = v
+		} else {
+			errs = append(errs, fmt.Errorf("HTTP_ADDR %q: want host:port, such as :8080 or 127.0.0.1:8080", v))
+		}
+	}
+	return errs
+}
+
+// parseDurationIn parses s as a Go duration and reports whether it parsed and
+// lies within [lo, hi].
+func parseDurationIn(s string, lo, hi time.Duration) (time.Duration, bool) {
+	d, err := time.ParseDuration(s)
+	if err != nil || d < lo || d > hi {
+		return 0, false
+	}
+	return d, true
+}
+
+// isListenAddr reports whether s is a host:port listen address whose port is
+// a decimal number from 0 to 65535. An empty host means all interfaces.
+func isListenAddr(s string) bool {
+	_, port, err := net.SplitHostPort(s)
+	if err != nil {
+		return false
+	}
+	_, err = strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
 // isIP reports whether s is a literal IPv4 or IPv6 address, zone included.
 func isIP(s string) bool {
 	_, err := netip.ParseAddr(s)
@@ -160,7 +263,9 @@ func (c *Config) DeviceAddr() string {
 }
 
 // LogValue implements slog.LogValuer. It logs every field as a group, with
-// device_host always REDACTED. Its value receiver keeps a copied Config
+// device_host always REDACTED; http_addr is the daemon's own listen address
+// and is logged as is. The serve-only fields are logged even from [Load],
+// where they hold their defaults. Its value receiver keeps a copied Config
 // redacted as well as a *Config.
 func (c Config) LogValue() slog.Value {
 	return slog.GroupValue(
@@ -171,6 +276,10 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("device_timeout", c.DeviceTimeout),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("log_format", c.LogFormat),
+		slog.Duration("poll_fast_interval", c.PollFastInterval),
+		slog.Duration("poll_slow_interval", c.PollSlowInterval),
+		slog.Duration("poll_pace", c.PollPace),
+		slog.String("http_addr", c.HTTPAddr),
 	)
 }
 
