@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .RefreshSeconds}}<meta http-equiv="refresh" content="{{.RefreshSeconds}}">
+{{end}}<title>EcoFlow STREAM status</title>
+<style>
+:root { color-scheme: light dark; --fg: #1b1f23; --bg: #ffffff; --muted: #5b636b; --line: #d5dade; --head: #f2f4f6; --warn: #a3330c; }
+@media (prefers-color-scheme: dark) {
+  :root { --fg: #e4e7ea; --bg: #15181b; --muted: #9aa3ab; --line: #343a40; --head: #20252a; --warn: #ff9a6b; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 72rem; padding: 1rem; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+h1 { font-size: 1.35rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.1rem; margin: 1.75rem 0 .5rem; border-bottom: 1px solid var(--line); padding-bottom: .25rem; }
+h3 { font-size: 1rem; margin: 1rem 0 .35rem; }
+p, dl { margin: .25rem 0; }
+.muted { color: var(--muted); }
+.warn { color: var(--warn); font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: .3rem .55rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { background: var(--head); white-space: nowrap; }
+tbody th { font-weight: 500; }
+td.num { text-align: right; white-space: nowrap; }
+td.code, td.err { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+td.err { color: var(--warn); }
+dl.summary { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; }
+dl.summary dt { color: var(--muted); }
+dl.summary dd { margin: 0; }
+.typed { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 0 1.5rem; }
+</style>
+</head>
+<body>
+<header>
+<h1>EcoFlow STREAM status</h1>
+<dl class="summary">
+<dt>Mode</dt><dd>{{.Mode}}</dd>
+<dt>Uptime</dt><dd>{{.Uptime}}</dd>
+<dt>Readiness</dt><dd>{{.Ready}}</dd>
+<dt>Rendered</dt><dd>{{.Now}}</dd>
+</dl>
+</header>
+
+<main>
+<section>
+<h2>Link</h2>
+<div class="scroll"><table>
+<tbody>
+{{range .Link}}<tr><th scope="row">{{.Label}}</th><td>{{.Value}}</td></tr>
+{{end}}</tbody>
+</table></div>
+</section>
+
+<section>
+<h2>Tiers</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Tier</th><th scope="col">Interval</th><th scope="col">Last complete</th><th scope="col">Age</th><th scope="col">Last pass</th><th scope="col">Passes</th><th scope="col">Partial</th><th scope="col">Exceptions</th><th scope="col">Overruns</th></tr></thead>
+<tbody>
+{{range .Tiers}}<tr><th scope="row">{{.Tier}}</th><td>{{.Interval}}</td><td>{{.LastComplete}}</td><td>{{.Age}}</td><td>{{.LastDuration}}</td><td class="num">{{.Passes}}</td><td class="num">{{.Partial}}</td><td class="num">{{.Exceptions}}</td><td class="num">{{.Overruns}}</td></tr>
+{{end}}</tbody>
+</table></div>
+</section>
+
+<section>
+<h2>Slow reads and failures by minute past the hour (UTC)</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Minute</th><th scope="col">Slow reads</th><th scope="col">Failures</th></tr></thead>
+<tbody>
+{{range .Minutes}}<tr><th scope="row">{{.Minute}}</th><td class="num">{{.Slow}}</td><td class="num">{{.Failures}}</td></tr>
+{{end}}</tbody>
+<tfoot><tr><th scope="row">{{.MinutesTotal.Minute}}</th><td class="num">{{.MinutesTotal.Slow}}</td><td class="num">{{.MinutesTotal.Failures}}</td></tr></tfoot>
+</table></div>
+</section>
+
+<section>
+<h2>Typed readings</h2>
+{{if .LinkDown}}<p class="warn">{{.LinkDown}}</p>
+{{end}}<p class="muted">Signs as the device reports them. — means never read or not a finite number. Age is that of the register the value is read from.</p>
+<div class="typed">
+{{range .Typed}}<div>
+<h3>{{.Name}}</h3>
+<table>
+<tbody>
+{{range .Fields}}<tr><th scope="row">{{.Label}}</th><td class="num">{{.Value}}</td><td>{{.Unit}}</td><td class="muted">{{.Age}}</td><td class="warn">{{.Stale}}</td></tr>
+{{end}}</tbody>
+</table>
+</div>
+{{end}}</div>
+</section>
+
+<section>
+<h2>Oddities</h2>
+{{if .Oddities}}<div class="scroll"><table>
+<thead><tr><th scope="col">Register</th><th scope="col">Kind</th><th scope="col">Value</th><th scope="col">First seen</th><th scope="col">Last seen</th><th scope="col">Count</th></tr></thead>
+<tbody>
+{{range .Oddities}}<tr><td class="code">{{.Register}}</td><td>{{.Kind}}</td><td class="code">{{.Value}}</td><td>{{.FirstSeen}}</td><td>{{.LastSeen}}</td><td class="num">{{.Count}}</td></tr>
+{{end}}</tbody>
+</table></div>{{else}}<p class="muted">None seen.</p>{{end}}
+</section>
+
+<section>
+<h2>Raw registers</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Address</th><th scope="col">Name</th><th scope="col">Group</th><th scope="col">Tier</th><th scope="col">Value</th><th scope="col">Unit</th><th scope="col">Status</th><th scope="col">Age</th><th scope="col">Stale</th><th scope="col">Error</th><th scope="col">Masked</th></tr></thead>
+<tbody>
+{{range .Raw}}<tr><td class="num">{{.Address}}</td><th scope="row" class="code">{{.Name}}</th><td>{{.Group}}</td><td>{{.Tier}}</td><td class="code">{{.Value}}</td><td>{{.Unit}}</td><td>{{.Status}}</td><td>{{.Age}}</td><td class="warn">{{.Stale}}</td><td class="err">{{.Err}}</td><td>{{.Masked}}</td></tr>
+{{end}}</tbody>
+</table></div>
+</section>
+</main>
+</body>
+</html>
