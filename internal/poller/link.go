@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
@@ -30,7 +31,7 @@ func (p *Poller) connect(ctx context.Context) Conn {
 			p.setLink(telemetry.LinkBackoff, now)
 			p.link.NextRetry = now.Add(d)
 			p.publish()
-			if !sleep(ctx, d) {
+			if !p.sleep(ctx, d) {
 				return nil
 			}
 		}
@@ -49,11 +50,16 @@ func (p *Poller) connect(ctx context.Context) Conn {
 			c = nil
 		}
 		if err != nil || c == nil {
+			if err == nil {
+				err = errNoConn
+			}
 			p.link.DialFailures++
+			p.noteDialFailure(err)
 			continue
 		}
 		p.link.Connections++
 		p.setLink(telemetry.LinkConnected, time.Now())
+		p.noteConnected()
 		p.publish()
 		return c
 	}
@@ -66,15 +72,23 @@ func (p *Poller) setLink(state telemetry.LinkState, at time.Time) {
 	p.link.NextRetry = time.Time{}
 }
 
+// errNoConn stands in for the error of a dial that returned neither a
+// connection nor an error.
+var errNoConn = errors.New("poller: dial returned no connection")
+
 // sleep waits for d unless ctx ends first, reporting whether it waited the
-// whole time.
-func sleep(ctx context.Context, d time.Duration) bool {
+// whole time. An hourly summary that falls due meanwhile is logged.
+func (p *Poller) sleep(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+			return true
+		case <-p.obs.hourC:
+			p.logHourly()
+		}
 	}
 }

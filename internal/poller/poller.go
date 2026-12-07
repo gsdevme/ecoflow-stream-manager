@@ -111,6 +111,7 @@ type Poller struct {
 	identityOK map[uint16]bool
 	lastEnd    time.Time
 	attempts   int
+	obs        observer
 
 	snap atomic.Pointer[telemetry.Snapshot]
 }
@@ -149,6 +150,7 @@ func New(opts Options) (*Poller, error) {
 		log:        log,
 		table:      telemetry.NewTable(plan),
 		identityOK: make(map[uint16]bool),
+		obs:        newObserver(),
 		link:       telemetry.Link{State: telemetry.LinkConnecting, Since: time.Now()},
 	}
 	for _, b := range plan {
@@ -175,8 +177,11 @@ func New(opts Options) (*Poller, error) {
 }
 
 // Run polls until ctx ends, then returns after closing the connection. Call
-// it once.
+// it once. The hourly log summary counts from the moment Run starts.
 func (p *Poller) Run(ctx context.Context) {
+	hour := time.NewTicker(time.Hour)
+	defer hour.Stop()
+	p.startObserving(hour.C)
 	for {
 		conn := p.connect(ctx)
 		if conn == nil {
@@ -206,6 +211,8 @@ func (p *Poller) publish() {
 		Tiers:        slices.Clone(p.tiers[:]),
 		IdentityRead: p.identityRead(),
 		Link:         p.link,
+		Minutes:      p.obs.minutes,
+		Oddities:     p.obs.odd.Recent(),
 	})
 }
 
