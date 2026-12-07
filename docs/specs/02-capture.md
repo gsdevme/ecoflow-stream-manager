@@ -189,5 +189,5 @@ and `DEVICE_HOST`, the owner runs:
 
 The owner ran this on 2026-12-06. The fixture is committed, and the map's
 statuses and the answers to the open questions are in
-[`01-register-map.md`](01-register-map.md); one question, whether the device
-accepts a second TCP client, remains open.
+[`01-register-map.md`](01-register-map.md). A later probe run, on
+2026-12-07, answered the last one: the device accepts a second TCP client.
