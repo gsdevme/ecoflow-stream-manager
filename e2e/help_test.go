@@ -31,3 +31,14 @@ func TestHelpListsCapture(t *testing.T) {
 		t.Errorf("help does not list capture:\n%s", out.String())
 	}
 }
+
+func TestHelpListsServe(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := cmd.Run(t.Context(), []string{"--help"}, func(string) string { return "" }, &out, &errOut)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(out.String(), "serve") {
+		t.Errorf("help does not list serve:\n%s", out.String())
+	}
+}
