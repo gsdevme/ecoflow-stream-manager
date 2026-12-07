@@ -5,6 +5,8 @@
 // access, unit, group and confirmation status; [All], [ByName] and
 // [ByAddress] read it. [Decode] turns the raw words of one register into a
 // typed [Value], and [Encode] is its inverse for fakes and tests.
+// [RegistersIn] lists the registers a [Span] tiles exactly, and [DecodeSpan]
+// decodes the words of one block read into a [Field] per register.
 //
 // [Fixture] is the capture file format: [Fixture.Redact] masks sensitive
 // identifiers, and [WriteFile] writes a redacted fixture atomically, so an

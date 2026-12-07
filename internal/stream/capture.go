@@ -2,7 +2,6 @@ package stream
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 )
@@ -97,7 +96,7 @@ type CaptureOptions struct {
 // [Blocks]; each of [GapReads]; each of [SunSpecReads]; and the connection
 // probe if one is set. It waits opts.Pace before every read but the first.
 //
-// A Modbus exception — an error exposing ExceptionCode() uint8 — is recorded
+// A Modbus exception, as [ExceptionCode] recognises it, is recorded
 // and the capture continues on the same reader. Any other error is recorded
 // as text; the first one makes Capture call opts.Redial once and carry on
 // with the next read on the new reader, and later ones are recorded without
@@ -322,12 +321,12 @@ func (c *capturer) do(ctx context.Context, fn func(context.Context) ([]uint16, e
 	if cerr := ctx.Err(); cerr != nil {
 		return outcome{}, cerr
 	}
-	var exc interface{ ExceptionCode() uint8 }
+	code, exception := ExceptionCode(err)
 	switch {
 	case err == nil:
 		o.words = words
-	case errors.As(err, &exc) && exc.ExceptionCode() != 0:
-		o.exception = exc.ExceptionCode()
+	case exception:
+		o.exception = code
 	default:
 		o.err = err.Error()
 	}
