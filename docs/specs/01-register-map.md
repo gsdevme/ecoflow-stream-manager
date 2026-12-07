@@ -195,7 +195,8 @@ the catalog's meaning or sign convention is uncertain it is left unconfirmed.
   `energy_grid_export` 0.204 kWh, `energy_battery_charge` 4.651 kWh,
   `energy_battery_discharge` 6.489 kWh, `energy_home_consumption` 9.077 kWh,
   `energy_solar` 0 kWh. Discharge exceeds charge by 1.838 kWh. That the unit
-  is kWh, and that the counters only rise, needs a second capture later.
+  is kWh, and that the counters only rise, needed a second sample; see
+  [Second sample](#second-sample-2026-12-07).
 - **Settings.** `breaker_capacity` 63 A (catalog range 0–120, default 32),
   `led_brightness` 100 %, `host_election_priority` 2 on a standalone unit;
   the meaning of the priority value is unconfirmed.
@@ -203,6 +204,32 @@ the catalog's meaning or sign convention is uncertain it is left unconfirmed.
   3,273–3,276 mV.
 - **Faults.** `system_fault_count`, `device_error_count` and all twenty
   fault and error codes read 0.
+
+#### Second sample (2026-12-07)
+
+A probe run on 2026-12-07, about 30 hours after the capture, read the device
+again; it is not committed and changes no status. The energy counters rose
+plausibly over those 30 hours: grid import from 7.443 to 13.22 kWh, battery
+charge from 4.651 to 9.021 kWh, battery discharge from 6.489 to 11.325 kWh
+and home consumption from 9.077 to 15.114 kWh, while solar stayed at 0. About
+6 kWh of home consumption in 30 hours is a believable 200 W average, so with
+two samples agreeing, the unit (kWh) and the direction (rising) are now taken
+as established, and the counters are typed (see
+[`04-telemetry.md`](04-telemetry.md)).
+
+In both samples the inverter's power is close to consumption plus grid:
+134 = 140 + (−6) W in the second sample and 147 ≈ 142 + 8 W in the first.
+Read literally, that would make `grid_power` positive when exporting,
+inverting the catalog's sign. Two samples make it a hypothesis, not a
+finding, and both were taken while discharging at about 140 W, so it is
+untested under charge. `bypass_ac1_power` again read about the same as
+`battery_power` (−140.15 W against −140 W), with `bypass_ac1_switch` again 1.
+The per-phase powers again read 0 W, and every limit and control register
+again read 0.
+
+Block reads took 20–206 ms, the slowest being 40594x2; all 28 were accepted,
+and all three gap probes again returned exception 02. Nothing stalled, though
+this run too was outside the :05–:07 window.
 
 ## Registers
 
@@ -312,8 +339,9 @@ reads.
 
 ## Open questions
 
-The owner's capture of 2026-12-06 answers these. Each answer cites the
-fixture's probe labels and register values.
+The owner's capture of 2026-12-06 answers questions 1–7; each of those
+answers cites the fixture's probe labels and register values. A probe run on
+2026-12-07, which is not committed, answers question 8.
 
 1. Does address-as-is hold on this AC 5000 (40519 returns plausible floats)?
 
@@ -375,8 +403,10 @@ fixture's probe labels and register values.
 8. Optional, behind a flag: does the device accept a second TCP client while
    the first is connected?
 
-   Answer: not answered. The capture ran without `--probe-connections`, so
-   `connections` is empty.
+   Answer: yes. The committed capture ran without `--probe-connections`, so
+   its `connections` is empty, but in the probe run of 2026-12-07 a second
+   connection, opened while the main connection was open, read `system_soc`
+   in 319 ms. The daemon still holds one connection by choice.
 
 Not answered by a capture, because they need writes or long observation:
 heartbeat timeout behaviour, whether "View only" access rejects writes, and

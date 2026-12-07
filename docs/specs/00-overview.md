@@ -38,22 +38,32 @@ This page says what exists today and what does not. Requirement IDs live in
   JSON fixture and a plain-text summary. In mock mode it reads the mock
   device; reading the real device needs `MODE=live` and `--live` together.
   See [`02-capture.md`](02-capture.md).
+- **Polling** (`internal/poller`). One goroutine reads every readable
+  register over one connection in three tiers (identity once per connection,
+  fast every 5 s, slow every 60 s by default), with pacing, reconnect and
+  backoff, and counts slow reads and failures by minute past the hour. See
+  [`03-polling.md`](03-polling.md).
+- **Typed telemetry** (`internal/telemetry`). A raw view of every polled
+  register, with sensitive values masked, and a typed core of 55 confirmed
+  registers grouped by subsystem; readiness, staleness and odd-value checks.
+  See [`04-telemetry.md`](04-telemetry.md).
+- **`serve` command and HTTP surface** (`internal/server`). Runs the poller
+  and a read-only HTTP server: a status page at `/`, `/healthz` and
+  `/readyz`. In mock mode it polls the mock device; polling the real device
+  needs `MODE=live` and `--live` together. See [`05-serve.md`](05-serve.md).
 
 ## What does not exist yet
 
-- The polling daemon and a `serve` command.
 - MQTT publishing and Home Assistant discovery.
-- HTTP health endpoints.
+- A JSON view of the reading.
 - Any control of the device: settings, limits, control point, heartbeat. No
   code writes a register.
-- Typed telemetry (battery, grid and so on), built on the confirmed
-  registers.
 - Container images, published build artefacts and version stamping in the
   binary. Releases are tags and GitHub Releases only.
 
 ## What comes next
 
-The owner's capture is committed, each register's status is set from it,
-and the answers to the open questions are in
-[`01-register-map.md`](01-register-map.md). Later designs build the daemon on
-the confirmed registers only.
+The owner runs `serve --live` for several days to see whether stalls and
+reconnects occur on this unit. The next design adds MQTT publishing with Home
+Assistant discovery, built on the typed core; control of the device comes
+after that.

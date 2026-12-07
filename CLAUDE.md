@@ -3,12 +3,14 @@
 ## What this is
 
 `ecoflow-stream-manager` will be a Go 1.27 daemon that bridges an EcoFlow
-STREAM system to MQTT with Home Assistant autodiscovery. Today it is a
-read-only `capture` tool for confirming the register map; the daemon, MQTT
-and control are not built yet (`docs/specs/00-overview.md`). Supported device: the
-Stream AC 5000, over local Modbus TCP, never the cloud. The reference
-implementation for structure and conventions is `../solis-inverter-manager`
-(`gsdevme/solis-inverter-manager`); copy nothing specific to its device.
+STREAM system to MQTT with Home Assistant autodiscovery. Today it reads the
+device only: `capture` confirms the register map, and a read-only `serve`
+polls the device, builds typed telemetry and serves a status page and health
+endpoints; MQTT and control are not built yet (`docs/specs/00-overview.md`).
+Supported device: the Stream AC 5000, over local Modbus TCP, never the cloud.
+The reference implementation for structure and conventions is
+`../solis-inverter-manager` (`gsdevme/solis-inverter-manager`); copy nothing
+specific to its device.
 
 ## How work is done here
 

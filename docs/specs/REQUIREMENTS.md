@@ -15,6 +15,10 @@ this file in the same change as the behaviour.
 | `MB` | Modbus TCP client |
 | `RM` | Register map and decoding |
 | `CP` | Capture command, fixture, redaction and the mock device |
+| `PL` | Polling: the poll loop, scheduling, failures, backoff and observability |
+| `TM` | Telemetry: raw view, typed core, snapshot, readiness and oddities |
+| `HS` | HTTP status surface: routes, status page, probes and headers |
+| `LC` | `serve` lifecycle: live guard, startup order and teardown |
 
 ## SC — Scaffolding
 
@@ -30,8 +34,8 @@ this file in the same change as the behaviour.
 - **REQ-SC-10** The reusable checks workflow has top-level `permissions: {}`, sets `MODE=mock` in every job, takes the Go version from `go.mod`, pins every action to a full commit SHA, checks out without persisted credentials, caps every job at 10 minutes, and runs a `fmt-check vet lint` job and separate `test`, `test-e2e` and `build` jobs. → `.github/workflows/checks.yml`
 - **REQ-SC-11** `main` loads `.env` with godotenv (a missing file is not an error), cancels its context on SIGINT or SIGTERM, calls `cmd.Run`, and on error prints `error: <message>` to stderr and exits 1. → `cmd/main.go`
 - **REQ-SC-12** A malformed `.env` is reported as `.env: parse failed (contents withheld)`, never with the file's contents. → `cmd/main.go`
-- **REQ-SC-13** Nothing below `main` reads the process arguments, environment, standard streams or `.env`: `Run` and `RunWith` take args, a getenv function and stdout/stderr writers, and `Hooks` (`MockWords`, `MockOptions`, `OnMock`) lets tests replace the mock device's words and options. → `internal/cmd/root.go`
-- **REQ-SC-14** Run bare, the root command prints its help listing `capture`; an unknown positional argument is an error; cobra prints no usage or error itself. → `internal/cmd/root.go`
+- **REQ-SC-13** Nothing below `main` reads the process arguments, environment, standard streams or `.env`: `Run` and `RunWith` take args, a getenv function and stdout/stderr writers, and `Hooks` lets tests replace the mock device's words and options (`MockWords`, `MockOptions`, `OnMock`, mock mode only) and learn `serve`'s bound HTTP address (`OnServe`, fired in both modes). → `internal/cmd/root.go`
+- **REQ-SC-14** Run bare, the root command prints its help listing `capture` and `serve`; an unknown positional argument is an error; cobra prints no usage or error itself. → `internal/cmd/root.go`
 - **REQ-SC-15** Every push to `master` re-runs the reusable checks workflow and, only if it passes, runs release-please (pinned by commit SHA, `contents: write` and `pull-requests: write` on that job alone) to maintain the Release PR and cut the tag and GitHub Release; runs on the same ref queue and are never cancelled, and nothing is built or published. → `.github/workflows/release.yml`
 - **REQ-SC-16** release-please uses the `go` release type for the repository root, makes `0.1.0` the first release, bumps the minor version for breaking changes while below `1.0.0`, and titles its Release PR `build: release <version>`. → `release-please-config.json`
 
@@ -47,6 +51,11 @@ this file in the same change as the behaviour.
 - **REQ-CF-08** `DeviceAddr` joins host and port for dialling, bracketing an IPv6 host. → `internal/config/config.go`
 - **REQ-CF-09** Logs are written with `log/slog` to stderr, using a JSON handler when `LOG_FORMAT=json` and a text handler otherwise, at `LOG_LEVEL`. → `internal/cmd/root.go`
 - **REQ-CF-10** `.env.dist` lists every variable with its default and ships `MODE=mock` and an empty `DEVICE_HOST`. → `.env.dist`
+- **REQ-CF-11** `config.LoadServe` reads `POLL_FAST_INTERVAL`, which defaults to 5s and must be a Go duration from 2s to 1m. → `internal/config/config.go`
+- **REQ-CF-12** `POLL_SLOW_INTERVAL` defaults to 60s and must be a Go duration from the effective fast interval to 1h. → `internal/config/config.go`
+- **REQ-CF-13** `POLL_PACE` defaults to 100ms and must be a Go duration from 0 to 1s. → `internal/config/config.go`
+- **REQ-CF-14** `HTTP_ADDR` defaults to `:8080` and must be `host:port` with a decimal port 0–65535; an empty host means all interfaces and port 0 is allowed. → `internal/config/config.go`
+- **REQ-CF-15** The four polling and HTTP variables are serve-only: `config.LoadServe` validates them in every mode, their errors joined with the rest; `config.Load` (used by `capture`) neither reads nor validates them and keeps their defaults; `LogValue` logs them. → `internal/config/config.go`
 
 ## MB — Modbus client
 
@@ -75,6 +84,8 @@ this file in the same change as the behaviour.
 - **REQ-RM-11** `Encode` is the inverse of `Decode` for the mock device and tests, rejecting a mismatched type, an out-of-range integer or text over sixteen bytes. → `internal/stream/decode.go`
 - **REQ-RM-12** `FirmwareVersion` formats the firmware register as four dotted decimal bytes, most significant first. → `internal/stream/decode.go`
 - **REQ-RM-13** Each register's status is set from the committed capture `internal/stream/testdata/ac5000-capture.json` (2026-12-06, firmware 1.1.7.34): a pack 2 or pack 3 register that raises an exception or reads zero or empty is `not_fitted`, any other exception is `absent`, a read that disagrees with the catalog is `mismatch`, any other successful read is `confirmed`, and the never-read `heartbeat` stays `documented`. → `internal/stream/table.go`
+- **REQ-RM-14** `RegistersIn` and `DecodeSpan` accept only a span that exactly tiles readable registers, rejecting an empty span, a split register, a gap address or a write-only register with an error wrapping `ErrSpan`; `DecodeSpan` then rejects a word count other than the span's with `ErrWordCount`. → `internal/stream/span.go`
+- **REQ-RM-15** `Masked` hides a sensitive value: a sensitive string keeps its first four bytes and its length with every later byte `X`, any other sensitive value becomes the zero value of its type, and a non-sensitive value is unchanged; `Fixture.Redact` applies the same rule. → `internal/stream/mask.go`
 
 ## CP — Capture
 
@@ -100,3 +111,53 @@ this file in the same change as the behaviour.
 - **REQ-CP-20** The mock device answers any other function code with exception 01 and counts it, never acting on it, and `FunctionCounts` reports the counts so tests can prove only function 03 was sent. → `internal/mockdevice/server.go`
 - **REQ-CP-21** Each `Option` injects a test condition: `WithDelay`, `WithDropAfter`, `WithFailAddress` and `WithMaxConnections`; `Connections` counts accepted connections; and `FromFixture` serves a fixture's `WordMap`, so a fixture round-trips. → `internal/mockdevice/server.go`
 - **REQ-CP-22** `Synthetic` returns the words of a made-up installation: one standalone AC 5000, master, with one pack of 5,024 Wh and no PV, made-up serials, every other readable register zero and every pack 2 and pack 3 register zero or empty. → `internal/mockdevice/synthetic.go`
+- **REQ-CP-23** The mock device has runtime controls, all under its mutex: `SetWords` merges new words, `SetDelay` changes the response delay, `DropNext` closes the connection that sends the next request, and `SetRefuse` closes every newly accepted connection at once. → `internal/mockdevice/server.go`
+
+## PL — Polling
+
+- **REQ-PL-01** `PollPlan` gives every block of `Blocks` a tier (fast if it holds any live register; identity if every register is `phase_type`, `serial_number` or `firmware_version`; slow otherwise): 28 blocks, none covering 40608. → `internal/stream/plan.go`
+- **REQ-PL-02** One goroutine owns one device connection and never holds two: the session's deferred `Close` closes a connection before the next dial. → `internal/poller/schedule.go`
+- **REQ-PL-03** After each connect the identity, fast and slow passes are queued in that order, and the fast and slow tickers are created per connection. → `internal/poller/schedule.go`
+- **REQ-PL-04** Pending blocks are taken one at a time in identity, fast, slow order, so a fast pass pre-empts a slow pass at the next block boundary. → `internal/poller/schedule.go`
+- **REQ-PL-05** `POLL_PACE` is the minimum gap between the end of one response and the next request, across tiers, including the first request after a reconnect. → `internal/poller/schedule.go`
+- **REQ-PL-06** A tick that arrives while its tier has blocks pending is an overrun, counted and dropped; while disconnected there are no tickers, so nothing is queued or counted. → `internal/poller/schedule.go`
+- **REQ-PL-07** A Modbus exception keeps the connection and the block's values, sets the block's error, adds to the tier's exception count and leaves the pass complete; a failed identity block joins a retry list that each fast tick that starts a pass re-queues when no identity pass is pending (an overrun tick does not). → `internal/poller/schedule.go`
+- **REQ-PL-08** A lost connection (a timeout, transport or protocol error, or an undecodable response) sets the block's error, abandons the pass (partial for every tier in progress) and clears every queue and the identity retry list; a context that ended is not a failure and counts nothing. → `internal/poller/schedule.go`
+- **REQ-PL-09** Before each dial the poller waits 0, 1, 2, 4, 8, 16 s, then 30 s, by dials since the last reset, without jitter; every dial adds to the count and it resets only once a connection has completed its full first sweep, an identity, a fast and a slow pass (each complete when its queue drains, exceptions included), so a connection always lost before that is redialled on the growing schedule. → `internal/poller/schedule.go`
+- **REQ-PL-10** Slow successful reads (1 s or more) and failures are counted in 60 buckets by the UTC minute past the hour of the request start, for the whole run; exceptions and dial failures are not bucketed. → `internal/poller/observe.go`
+- **REQ-PL-11** The poller logs by state transition (`connected`, `connection lost`, `dial failed` with a Warn reminder every 5 minutes, `slow read`, `block exception`, `block recovered`, the first `tier overrun` per tier, `odd value`) and an `hourly summary` of the hour's changes every hour from its start. → `internal/poller/observe.go`
+- **REQ-PL-12** `Snapshot` loads an atomic pointer and never returns nil; a snapshot is published at construction and after every read and every link change. → `internal/poller/poller.go`
+- **REQ-PL-13** The poller does not import the Modbus client; it sees `Conn` and `DialFunc` and recognises an exception through `stream.ExceptionCode`, which only treats a non-zero code as an exception and which `stream.Capture` shares. → `internal/stream/exception.go`
+- **REQ-PL-14** After the context and exception checks, a lost connection is counted as a timeout when it wraps `os.ErrDeadlineExceeded` and as a transport error otherwise, and recorded as the last error. → `internal/poller/observe.go`
+- **REQ-PL-15** `poller.New` refuses a pace for which `Pace` × the number of fast blocks exceeds `FastInterval`, with an error naming `POLL_PACE`, `POLL_FAST_INTERVAL` and the shortest workable fast interval, so `serve` fails with `serve: poller: …` before it binds or dials. → `internal/poller/poller.go`
+
+## TM — Telemetry
+
+- **REQ-TM-01** The raw view has one row per polled register in address order, with its register, tier, masked value, last successful read time and last block error. → `internal/telemetry/raw.go`
+- **REQ-TM-02** The typed core is built table-driven from 55 confirmed source registers: a field is nil when never read or not finite, strings hold the sanitised `Value.String()`, and powers keep the device's sign. → `internal/telemetry/reading.go`
+- **REQ-TM-03** The raw-only registers (bypass, per-phase and PV powers, limits, ratings, time zone, election priority, control read-backs, pack 2 and pack 3, sensitive registers) are never typed. → `internal/telemetry/reading.go`
+- **REQ-TM-04** A failed read sets the block's error and keeps its values and read time; values carry over across connections and are never zeroed. → `internal/telemetry/raw.go`
+- **REQ-TM-05** `Ready` is true only when identity has been read since process start and the fast tier last completed within 3 × its interval, with the reasons `identity not read`, `fast tier never completed` and `fast tier stale <age>`. → `internal/telemetry/snapshot.go`
+- **REQ-TM-06** `Stale` is true when a row's age is strictly greater than 3 × its tier's interval; a never-read row and an identity row are never stale. → `internal/telemetry/snapshot.go`
+- **REQ-TM-07** Oddities (non-finite float, SoC outside 0–100, unknown grid status, frequency outside 45–65 Hz, an energy counter decrease within the process) are kept once per register and kind, at most 32, evicting the least recently seen. → `internal/telemetry/oddity.go`
+- **REQ-TM-08** The telemetry package is pure, with no I/O or goroutines, and imports no internal package but `stream`. → `internal/telemetry/doc.go`
+- **REQ-TM-09** `SourcesOf` maps a typed field to the registers it is built from, from the typed core's one source table, and `Snapshot.SourceRows` returns those rows; `Link.Reconnects` and `Snapshot.Readiness` (`ready` or `not ready: <reason>`) are the only places those derived facts are computed. → `internal/telemetry/snapshot.go`
+
+## HS — HTTP status surface
+
+- **REQ-HS-01** `NewServer(log, src, opts)` returns one `http.Handler` serving the route table, reading one snapshot per request from a `SnapshotSource`. → `internal/server/server.go`
+- **REQ-HS-02** `GET /` renders the status page with `html/template`, no JavaScript and a meta refresh at the fast interval: readiness, mode, uptime, link, tiers, minute buckets, typed core, oddities and the raw table, with `—` for a value never read; each typed row shows its source register's age and stale mark, and a `link down since …; values are last-good` banner tops the typed section while the link is not connected. → `internal/server/page.go`
+- **REQ-HS-03** `GET /healthz` answers 200 `ok`. → `internal/server/handlers.go`
+- **REQ-HS-04** `GET /readyz` answers 200 `ready`, or 503 `not ready: <reason>`, as `text/plain; charset=utf-8`. → `internal/server/handlers.go`
+- **REQ-HS-05** Every response, 404 and 405 included, sets `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. → `internal/server/middleware.go`
+- **REQ-HS-06** Device text reaches the page only as escaped template text, never as trusted HTML. → `internal/server/status.html.tmpl`
+- **REQ-HS-07** All routes are registered in one route table, `addRoutes`. → `internal/server/routes.go`
+- **REQ-HS-08** An unknown path gets 404 and a wrong method 405; every GET route also answers HEAD. → `internal/server/routes.go`
+
+## LC — `serve` lifecycle
+
+- **REQ-LC-01** `serve` polls the real device only when `MODE=live` and `--live` are both given; either alone is refused before any listener is bound or any connection dialled. → `internal/cmd/serve.go`
+- **REQ-LC-02** `serve` loads config, applies the guard, logs the redacted config, starts the mock in mock mode, builds the poller, binds `HTTP_ADDR` synchronously (a bind error exits 1 before any dial), calls `OnServe` with the bound address, then starts the poller; a failed first dial is not fatal. → `internal/cmd/serve.go`
+- **REQ-LC-03** Once serving, every exit takes one teardown path (exits before serving close only what was started): the poller is stopped and awaited, HTTP is shut down within 5 s, and the mock is closed; a signal exits 0. → `internal/cmd/serve.go`
+- **REQ-LC-04** The dial adapter returns a literal nil `Conn` on error, never a typed-nil client. → `internal/cmd/serve.go`
+- **REQ-LC-05** The device address is never logged, rendered or put in an error; the HTTP listen address may be logged. → `internal/cmd/serve.go`
