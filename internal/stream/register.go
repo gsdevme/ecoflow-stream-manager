@@ -197,9 +197,10 @@ type Register struct {
 // WireAddress returns the register address to send in a Modbus request for
 // r. The catalog address is used as-is, and this is where that convention is
 // declared. A capture showing an offset means changing it here and also
-// revisiting Fixture.WordMap, the mock device's word map and the fixed
-// block, gap and SunSpec probe spans, which all assume the catalog address is
-// the wire address.
+// revisiting Fixture.WordMap, the mock device's word map, the fixed block,
+// gap and SunSpec probe spans, [RegistersIn], and telemetry.NewTable's
+// address index and telemetry.Table.Fail, which all compare or equate the
+// catalog address with the wire address.
 func WireAddress(r Register) uint16 {
 	return r.Address
 }
