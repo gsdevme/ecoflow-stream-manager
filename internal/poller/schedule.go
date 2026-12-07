@@ -73,10 +73,13 @@ func (p *Poller) session(ctx context.Context, conn Conn) {
 	}
 }
 
-// drainTicks handles every tick already due without blocking.
+// drainTicks handles every tick already due without blocking, the hourly
+// summary included.
 func (s *session) drainTicks(fastC, slowC <-chan time.Time) {
 	for {
 		select {
+		case <-s.p.obs.hourC:
+			s.p.logHourly()
 		case <-fastC:
 			s.onTick(stream.TierFast)
 		case <-slowC:
@@ -87,13 +90,16 @@ func (s *session) drainTicks(fastC, slowC <-chan time.Time) {
 	}
 }
 
-// waitTick blocks until ctx ends, wake fires or a tier ticks, handling the
-// tick. It reports false when ctx ended. A nil wake never fires.
+// waitTick blocks until ctx ends, wake fires, a tier ticks or the hourly
+// summary falls due, handling the tick. It reports false when ctx ended. A
+// nil wake never fires.
 func (s *session) waitTick(ctx context.Context, wake, fastC, slowC <-chan time.Time) bool {
 	select {
 	case <-ctx.Done():
 		return false
 	case <-wake:
+	case <-s.p.obs.hourC:
+		s.p.logHourly()
 	case <-fastC:
 		s.onTick(stream.TierFast)
 	case <-slowC:
@@ -127,6 +133,7 @@ func (s *session) onTick(tier stream.Tier) {
 	i := index(tier)
 	if len(s.queue[i]) > 0 {
 		p.tiers[i].Overruns++
+		p.noteOverrun(i)
 		p.publish()
 		return
 	}
@@ -148,6 +155,7 @@ func (s *session) onTick(tier stream.Tier) {
 func (s *session) read(ctx context.Context, b stream.PollBlock) bool {
 	p := s.p
 	ti := index(b.Tier)
+	start := time.Now()
 	words, err := s.conn.ReadHolding(ctx, b.Span.Start, b.Span.Count)
 	s.lastEnd = time.Now()
 	if ctx.Err() != nil {
@@ -159,21 +167,25 @@ func (s *session) read(ctx context.Context, b stream.PollBlock) bool {
 		p.table.Fail(b.Span, err.Error())
 		p.tiers[ti].Exceptions++
 		p.link.Exceptions++
+		p.noteException(b, err)
 		s.pop(b)
 		if b.Tier == stream.TierIdentity {
 			s.identityRetry = append(s.identityRetry, b)
 		}
 	case err != nil:
+		p.noteLoss(b, start, s.lastEnd, err)
 		s.lose(b, err)
 		return false
 	default:
 		fields, err := stream.DecodeSpan(b.Span, words)
 		if err != nil {
+			p.noteLoss(b, start, s.lastEnd, err)
 			s.lose(b, err)
 			return false
 		}
 		p.table.Update(fields, s.lastEnd)
 		p.link.Reads++
+		p.noteRead(b, fields, start, s.lastEnd)
 		s.pop(b)
 		if b.Tier == stream.TierIdentity {
 			p.identityOK[b.Span.Start] = true
