@@ -1,0 +1,35 @@
+{
+  "availability": [
+    {
+      "payload_available": "online",
+      "payload_not_available": "offline",
+      "topic": "ecoflow-stream/0123456789ab/availability"
+    },
+    {
+      "payload_available": "online",
+      "payload_not_available": "offline",
+      "topic": "ecoflow-stream/0123456789ab/device"
+    }
+  ],
+  "availability_mode": "all",
+  "default_entity_id": "sensor.ecoflow_stream_grid_port_import_energy",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "device_class": "energy",
+  "name": "Grid port import energy",
+  "object_id": "ecoflow_stream_grid_port_import_energy",
+  "state_class": "total_increasing",
+  "state_topic": "~/state",
+  "suggested_display_precision": 2,
+  "unique_id": "0123456789ab_grid_port_import_energy",
+  "unit_of_measurement": "kWh",
+  "value_template": "{{ value_json.grid_port_import_energy }}",
+  "~": "ecoflow-stream/0123456789ab"
+}

@@ -1,0 +1,35 @@
+{
+  "availability": [
+    {
+      "payload_available": "online",
+      "payload_not_available": "offline",
+      "topic": "ecoflow-stream/0123456789ab/availability"
+    },
+    {
+      "payload_available": "online",
+      "payload_not_available": "offline",
+      "topic": "ecoflow-stream/0123456789ab/device"
+    }
+  ],
+  "availability_mode": "all",
+  "default_entity_id": "sensor.ecoflow_stream_battery_power",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "device_class": "power",
+  "name": "Battery power",
+  "object_id": "ecoflow_stream_battery_power",
+  "state_class": "measurement",
+  "state_topic": "~/state",
+  "suggested_display_precision": 0,
+  "unique_id": "0123456789ab_battery_power",
+  "unit_of_measurement": "W",
+  "value_template": "{{ value_json.battery_power }}",
+  "~": "ecoflow-stream/0123456789ab"
+}

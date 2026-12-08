@@ -1,0 +1,23 @@
+{
+  "availability_topic": "~/availability",
+  "default_entity_id": "sensor.ecoflow_stream_last_update",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "device_class": "timestamp",
+  "entity_category": "diagnostic",
+  "name": "Last update",
+  "object_id": "ecoflow_stream_last_update",
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "state_topic": "~/state",
+  "unique_id": "0123456789ab_last_update",
+  "value_template": "{{ value_json.last_update }}",
+  "~": "ecoflow-stream/0123456789ab"
+}

@@ -20,6 +20,7 @@ this file in the same change as the behaviour.
 | `HS` | HTTP status surface: routes, status page, probes and headers |
 | `LC` | `serve` lifecycle: live guard, startup order and teardown |
 | `DP` | Deployment: container image, build context and image publishing |
+| `HA` | Home Assistant payloads: entities, topics, discovery, state and availability |
 
 ## SC — Scaffolding
 
@@ -178,3 +179,16 @@ this file in the same change as the behaviour.
 - **REQ-DP-05** The release `image` job runs after release-please only when it created a release (or on a `tag` dispatch) and is the only job granted `packages: write` (alongside `contents: read`); it checks out `refs/tags/<tag>`, builds `linux/amd64` and `linux/arm64` without QEMU with `VERSION=<tag>` and the `org.opencontainers.image.source` label, pushes `ghcr.io/gsdevme/ecoflow-stream-manager:<tag>`, and pushes `:latest` if and only if the GitHub API reports that tag as the newest release, failing if it cannot tell. → `.github/workflows/release.yml`
 - **REQ-DP-06** A manual dispatch with the `tag` input rebuilds and pushes the image for that existing tag, after checking the whole value is exactly `vX.Y.Z`; it moves `latest` only under the newest-release rule (REQ-DP-05), and a release created by the same run takes precedence. → `.github/workflows/release.yml`
 - **REQ-DP-07** Deployment manifests are not carried in this repository and no tracked file names the device address; the intended deployment shape is documented with placeholders only. → `docs/specs/06-container.md`
+
+## HA — Home Assistant payloads
+
+- **REQ-HA-01** The entity table has one row per typed field except the manufacturer, plus `device_connected` and `last_update`: 38 rows, 14 enabled by default, unique keys, and every register of `telemetry.Sources` feeding exactly one row except `manufacturer`. → `internal/homeassistant/entities.go`
+- **REQ-HA-02** Topics are `<MQTT_TOPIC_PREFIX>/<id>/state`, `/availability`, `/device` and `<HA_DISCOVERY_PREFIX>/<component>/<id>_<key>/config`, where `<id>` is the snapshot's device ID. → `internal/homeassistant/topics.go`
+- **REQ-HA-03** Each discovery config carries `~`, `name`, `unique_id` `<id>_<key>`, `object_id` `<HA_OBJECT_ID_PREFIX>_<key>`, `default_entity_id`, `state_topic` `~/state`, a `value_template` reading `value_json.<key>`, the row's non-empty classes, `enabled_by_default: false` for a disabled row, and one shared device block (identifiers `[<id>]`, manufacturer `EcoFlow`, model, name, and `sw_version` from the firmware when known). → `internal/homeassistant/discovery.go`
+- **REQ-HA-04** Reading entities list the bridge and device availability topics in full with `availability_mode: all`; bridge-health entities use only the bridge topic. → `internal/homeassistant/discovery.go`
+- **REQ-HA-05** Binary sensors render `ON`, `OFF`, or `None` for a null value, with `payload_on: ON` and `payload_off: OFF`. → `internal/homeassistant/discovery.go`
+- **REQ-HA-06** The state document holds every entity key, sorted; a value is `null` when never read, not finite or stale at `now` (any source row stale), and never a substituted zero; floats are the shortest float32 form; powers keep the device's sign. → `internal/homeassistant/state.go`
+- **REQ-HA-07** Device availability is `online` exactly when `Snapshot.Ready(now)` is true. → `internal/homeassistant/state.go`
+- **REQ-HA-08** The six lifetime energy counters are `device_class: energy`, `state_class: total_increasing`, `kWh`, with no `last_reset`. → `internal/homeassistant/entities.go`
+- **REQ-HA-09** No topic, payload or unique ID contains the serial number, full or masked; the device ID is the only identifier. → `internal/homeassistant/discovery.go`
+- **REQ-HA-10** The package is pure: no I/O, no clock, no goroutines, and imports no internal package but `telemetry` and `stream`. → `internal/homeassistant/doc.go`

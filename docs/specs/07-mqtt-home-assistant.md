@@ -1,0 +1,332 @@
+# 07 — MQTT and Home Assistant
+
+The MQTT bridge exposes the device's readings to Home Assistant through MQTT
+discovery. It is read-only: it publishes the discovery configs, the state
+document and the availability payloads below, and subscribes to nothing.
+There is no command topic and no device write.
+
+The payloads are built by `internal/homeassistant`, a pure package: no I/O,
+no clock (callers pass `now`), no goroutines, and no internal import but
+`telemetry` and `stream`. Every topic and unique ID is keyed by the device
+ID, the first 12 hex characters of `sha256` of the serial number (see
+[`04-telemetry.md`](04-telemetry.md#device-id)). The serial number, full or
+masked, never appears in a topic, payload or unique ID.
+
+## Topics
+
+With `MQTT_TOPIC_PREFIX` (default `ecoflow-stream`), `HA_DISCOVERY_PREFIX`
+(default `homeassistant`) and the device ID `<id>`:
+
+| Topic | Payload | Retained |
+|---|---|---|
+| `<prefix>/<id>` | the base topic, `~` in discovery payloads; nothing is published to it | — |
+| `<prefix>/<id>/state` | the state document (JSON) | yes |
+| `<prefix>/<id>/availability` | bridge availability: `online` / `offline`; also the Last Will | yes |
+| `<prefix>/<id>/device` | device availability: `online` / `offline` | yes |
+| `<discovery>/<component>/<id>_<key>/config` | one discovery config per entity | yes |
+
+Every publish is QoS 1 and retained. The bridge subscribes to nothing.
+
+## Entities
+
+One table, `homeassistant.Entities()`, in the order below. Each row names the
+typed field it reads, and every register in `telemetry.Sources()` feeds
+exactly one row except `manufacturer`. The key is the state-document key and
+the suffix of the unique ID and the discovery topic; once published it is
+permanent, because renaming it orphans the entity in Home Assistant.
+
+Columns: **Comp** `sensor` or `binary_sensor`; **Class** `device_class`;
+**State class** `state_class`; **Cat** `entity_category`; **Prec**
+`suggested_display_precision`; **Source** the typed field in
+`telemetry.Reading` (or the snapshot, for bridge health) and its register. A
+dash means the key is omitted.
+
+### Enabled by default (14)
+
+| Key | Comp | Name | Class | State class | Unit | Cat | Prec | Source |
+|---|---|---|---|---|---|---|---|---|
+| `battery_soc` | sensor | Battery state of charge | `battery` | `measurement` | `%` | — | — | `Battery.SOC` ← `system_soc` |
+| `battery_power` | sensor | Battery power | `power` | `measurement` | `W` | — | 0 | `Battery.PowerW` ← `battery_power` |
+| `grid_port_power` | sensor | Grid port power | `power` | `measurement` | `W` | — | 0 | `Grid.PowerW` ← `grid_power` |
+| `ac_output_power` | sensor | AC output power | `power` | `measurement` | `W` | — | 0 | `Home.ConsumptionW` ← `system_consumption_power` |
+| `inverter_power` | sensor | Inverter power | `power` | `measurement` | `W` | — | 0 | `Inverter.ActivePowerW` ← `inverter_active_power` |
+| `on_grid` | binary_sensor | On grid | `power` | — | — | — | — | `Grid.OnGrid` ← `grid_status` |
+| `grid_port_import_energy` | sensor | Grid port import energy | `energy` | `total_increasing` | `kWh` | — | 2 | `Energy.GridImportKWh` ← `energy_grid_import` |
+| `grid_port_export_energy` | sensor | Grid port export energy | `energy` | `total_increasing` | `kWh` | — | 2 | `Energy.GridExportKWh` ← `energy_grid_export` |
+| `battery_charge_energy` | sensor | Battery charge energy | `energy` | `total_increasing` | `kWh` | — | 2 | `Energy.BatteryChargeKWh` ← `energy_battery_charge` |
+| `battery_discharge_energy` | sensor | Battery discharge energy | `energy` | `total_increasing` | `kWh` | — | 2 | `Energy.BatteryDischargeKWh` ← `energy_battery_discharge` |
+| `solar_energy` | sensor | Solar energy | `energy` | `total_increasing` | `kWh` | — | 2 | `Energy.SolarKWh` ← `energy_solar` |
+| `ac_output_energy` | sensor | AC output energy | `energy` | `total_increasing` | `kWh` | — | 2 | `Energy.HomeConsumptionKWh` ← `energy_home_consumption` |
+| `device_connected` | binary_sensor | Device connected | `connectivity` | — | — | `diagnostic` | — | `Link.State == LinkConnected` (bridge health) |
+| `last_update` | sensor | Last update | `timestamp` | — | — | `diagnostic` | — | `Tier(TierFast).LastComplete` (bridge health) |
+
+### Disabled by default (24)
+
+| Key | Comp | Name | Class | State class | Unit | Cat | Prec | Source |
+|---|---|---|---|---|---|---|---|---|
+| `battery_full_capacity` | sensor | Battery full capacity | `energy_storage` | `measurement` | `Wh` | — | — | `Battery.FullCapacityWh` ← `battery_full_capacity` |
+| `pack1_soc` | sensor | Pack 1 state of charge | `battery` | `measurement` | `%` | — | — | `Battery.Pack1SOC` ← `pack1_soc` |
+| `pack1_soh` | sensor | Pack 1 state of health | — | `measurement` | `%` | `diagnostic` | — | `Battery.Pack1SOH` ← `pack1_soh` |
+| `cell_temperature_min` | sensor | Cell temperature min | `temperature` | `measurement` | `°C` | — | 1 | `Battery.CellTempMinC` ← `cell_temperature_min` |
+| `cell_temperature_max` | sensor | Cell temperature max | `temperature` | `measurement` | `°C` | — | 1 | `Battery.CellTempMaxC` ← `cell_temperature_max` |
+| `cell_voltage_min` | sensor | Cell voltage min | `voltage` | `measurement` | `mV` | — | — | `Battery.CellVoltageMinMV` ← `cell_voltage_min` |
+| `cell_voltage_max` | sensor | Cell voltage max | `voltage` | `measurement` | `mV` | — | — | `Battery.CellVoltageMaxMV` ← `cell_voltage_max` |
+| `inverter_frequency` | sensor | Inverter frequency | `frequency` | `measurement` | `Hz` | — | 2 | `Inverter.FrequencyHz` ← `inverter_frequency` |
+| `device_count` | sensor | System device count | — | `measurement` | — | `diagnostic` | — | `System.DeviceCount` ← `system_device_count` |
+| `online_device_count` | sensor | Online device count | — | `measurement` | — | `diagnostic` | — | `System.OnlineDeviceCount` ← `online_device_count` |
+| `online_pack_count` | sensor | Online pack count | — | `measurement` | — | `diagnostic` | — | `System.OnlinePackCount` ← `online_pack_count` |
+| `master_flag` | sensor | Master flag | — | — | — | `diagnostic` | — | `System.MasterFlag` ← `master_flag` |
+| `system_fault_count` | sensor | System fault count | — | `measurement` | — | `diagnostic` | — | `Faults.SystemFaultCount` ← `system_fault_count` |
+| `system_fault_codes` | sensor | System fault codes | — | — | — | `diagnostic` | — | `Faults.SystemFaultCodes` ← `system_fault_code_1`–`_10` |
+| `device_error_count` | sensor | Device error count | — | `measurement` | — | `diagnostic` | — | `Faults.DeviceErrorCount` ← `device_error_count` |
+| `device_error_codes` | sensor | Device error codes | — | — | — | `diagnostic` | — | `Faults.DeviceErrorCodes` ← `device_error_code_1`–`_10` |
+| `backup_reserve` | sensor | Backup reserve | — | — | `%` | `diagnostic` | — | `Settings.BackupReservePct` ← `backup_reserve` |
+| `soc_lower_limit` | sensor | SoC lower limit | — | — | `%` | `diagnostic` | — | `Settings.SOCLowerLimitPct` ← `soc_lower_limit` |
+| `soc_upper_limit` | sensor | SoC upper limit | — | — | `%` | `diagnostic` | — | `Settings.SOCUpperLimitPct` ← `soc_upper_limit` |
+| `breaker_capacity` | sensor | Breaker capacity | `current` | — | `A` | `diagnostic` | — | `Settings.BreakerCapacityA` ← `breaker_capacity` |
+| `led_brightness` | sensor | LED brightness | — | — | `%` | `diagnostic` | — | `Settings.LEDBrightnessPct` ← `led_brightness` |
+| `firmware_version` | sensor | Firmware version | — | — | — | `diagnostic` | — | `Identity.FirmwareVersion` ← `firmware_version` |
+| `phase_type` | sensor | Phase type | — | — | — | `diagnostic` | — | `Identity.PhaseType` ← `phase_type` |
+| `device_time` | sensor | Device time | `timestamp` | — | — | `diagnostic` | — | `System.DeviceTime` ← `utc_time` |
+
+38 entities: 36 from the typed core (37 typed fields, less the
+manufacturer) and 2 bridge-health entities. Two typed fields are placed by
+decision:
+
+- **The manufacturer has no entity.** The device block carries the constant
+  `EcoFlow`, so discovery does not depend on a register value.
+- **`master_flag`** is a disabled diagnostic sensor, next to the device and
+  pack counts.
+
+Class choices:
+
+- Signed powers are one signed sensor each, never split. The sign of
+  `battery_power` (+ charge / − discharge) and `inverter_power`
+  (+ generation / − charge) is the catalog's.
+- Lifetime counters are `energy` / `total_increasing` / `kWh`, with no
+  `last_reset`. Whether this unit ever resets its counters is unknown, and
+  `total_increasing` turns a reset into a new meter cycle where `total` would
+  book the whole lifetime figure as negative energy. The cost is that a
+  spurious read far below the last value counts as a reset and adds the
+  counter again; missing and non-finite values are published as `null`, so
+  only a real low number from the device can do it.
+- `pack1_soh` has no device class: the `battery` class means charge level,
+  and state of health is not that. It keeps `%` and `measurement`.
+- Settings carry no `state_class`, so Home Assistant keeps no long-term
+  statistics for values that change only when someone changes them. Sensors
+  cannot take the `config` category, so they are `diagnostic`.
+- Fault and error codes are a text sensor: the non-zero codes joined with
+  `, `, or `none` when the count has been read and no code is set, exactly
+  as the status page formats them.
+- `phase_type` publishes the register's number (1 three-phase, 2
+  single-phase), not a label.
+- `battery_full_capacity` uses `energy_storage`, Home Assistant's class for
+  stored energy, which allows `measurement`; `energy` would require `total`
+  or `total_increasing`.
+
+**Grid port and Energy dashboard.** The Stream AC is a plug-in unit: its
+grid port is its own AC connection to the house circuit, and its AC output
+is its own output socket. `grid_port_power` and the two grid port energy
+counters measure that port, not the house's meter. They belong in the Energy
+dashboard as the house's grid consumption and return only if nothing else in
+the house draws from or feeds the grid; otherwise they describe the unit's
+own exchange with the house circuit, which is why the entity names say "grid
+port". The sign of `grid_port_power` (+ import / − export by the catalog) is
+unconfirmed, as [`04-telemetry.md`](04-telemetry.md#signs) records.
+
+## Discovery payloads
+
+`Config.BuildDiscovery` returns one config per entity, in table order, each
+published retained to `<discovery>/<component>/<id>_<key>/config`. Every
+config carries:
+
+- `~`, the base topic `<prefix>/<id>`; only `~` is abbreviated.
+- `name`, `unique_id` (`<id>_<key>`), `object_id`
+  (`<HA_OBJECT_ID_PREFIX>_<key>`) and `default_entity_id`
+  (`<component>.<HA_OBJECT_ID_PREFIX>_<key>`). Current Home Assistant cores
+  read `default_entity_id` and ignore `object_id`; older ones read only
+  `object_id`; both are sent.
+- `state_topic` (`~/state`) and `value_template`.
+- The availability keys of its row (below).
+- The row's class keys when non-empty: `device_class`, `state_class`,
+  `unit_of_measurement`, `entity_category`, and
+  `suggested_display_precision` when the row has a precision.
+- `"enabled_by_default": false` on a disabled row; an enabled row omits the
+  key, whose default is true.
+- The device block.
+
+Keys are in `encoding/json`'s sorted map order, so two builds are
+byte-equal.
+
+Availability, by row:
+
+- A reading entity lists both topics and needs both:
+  `"availability": [{"topic": "<base>/availability", …}, {"topic": "<base>/device", …}]`
+  with `"availability_mode": "all"`. The list entries use full topics rather
+  than `~/…`, so they do not rely on `~` expansion inside list items. Each
+  entry spells out `payload_available: online` and
+  `payload_not_available: offline`, Home Assistant's defaults.
+- A bridge-health entity (`device_connected`, `last_update`) uses
+  `"availability_topic": "~/availability"` with `payload_available` and
+  `payload_not_available`, so it stays available while the device is not.
+
+The device block is the same on every entity:
+
+```json
+{
+  "identifiers": ["0123456789ab"],
+  "manufacturer": "EcoFlow",
+  "model": "STREAM AC 5000",
+  "name": "EcoFlow STREAM",
+  "sw_version": "1.1.7.34"
+}
+```
+
+`sw_version` is the typed firmware version when the configs are built,
+omitted while it is nil.
+
+Value templates:
+
+- A sensor: `{{ value_json.<key> }}`. A JSON `null` renders as `None`, which
+  Home Assistant's MQTT sensor treats as unknown.
+- A binary sensor:
+  `{% if value_json.<key> is none %}None{% elif value_json.<key> %}ON{% else %}OFF{% endif %}`
+  with `payload_on: ON`, `payload_off: OFF`, so a missing value is unknown
+  rather than `OFF`; for `on_grid`, `OFF` would read as an outage.
+
+The examples use the fake device ID `0123456789ab` and the default prefixes.
+`internal/homeassistant/testdata/discovery/` holds these and four more as
+golden files.
+
+An enabled sensor, `homeassistant/sensor/0123456789ab_battery_power/config`:
+
+```json
+{
+  "availability": [
+    {"payload_available": "online", "payload_not_available": "offline", "topic": "ecoflow-stream/0123456789ab/availability"},
+    {"payload_available": "online", "payload_not_available": "offline", "topic": "ecoflow-stream/0123456789ab/device"}
+  ],
+  "availability_mode": "all",
+  "default_entity_id": "sensor.ecoflow_stream_battery_power",
+  "device": {"identifiers": ["0123456789ab"], "manufacturer": "EcoFlow", "model": "STREAM AC 5000", "name": "EcoFlow STREAM", "sw_version": "1.1.7.34"},
+  "device_class": "power",
+  "name": "Battery power",
+  "object_id": "ecoflow_stream_battery_power",
+  "state_class": "measurement",
+  "state_topic": "~/state",
+  "suggested_display_precision": 0,
+  "unique_id": "0123456789ab_battery_power",
+  "unit_of_measurement": "W",
+  "value_template": "{{ value_json.battery_power }}",
+  "~": "ecoflow-stream/0123456789ab"
+}
+```
+
+A bridge-health entity,
+`homeassistant/binary_sensor/0123456789ab_device_connected/config`:
+
+```json
+{
+  "availability_topic": "~/availability",
+  "default_entity_id": "binary_sensor.ecoflow_stream_device_connected",
+  "device": {"identifiers": ["0123456789ab"], "manufacturer": "EcoFlow", "model": "STREAM AC 5000", "name": "EcoFlow STREAM", "sw_version": "1.1.7.34"},
+  "device_class": "connectivity",
+  "entity_category": "diagnostic",
+  "name": "Device connected",
+  "object_id": "ecoflow_stream_device_connected",
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "payload_off": "OFF",
+  "payload_on": "ON",
+  "state_topic": "~/state",
+  "unique_id": "0123456789ab_device_connected",
+  "value_template": "{% if value_json.device_connected is none %}None{% elif value_json.device_connected %}ON{% else %}OFF{% endif %}",
+  "~": "ecoflow-stream/0123456789ab"
+}
+```
+
+## State document
+
+`Config.BuildState` returns one JSON object for `<base>/state`, retained.
+Every key of the entity table is always present, in sorted key order, so two
+builds of the same snapshot are byte-equal and change detection is a byte
+comparison.
+
+| Value | Published as |
+|---|---|
+| A typed field that is nil (never read, or a float that was NaN or ±Inf) | `null` |
+| A typed field any of whose source rows is stale at `now` (`Snapshot.Stale` on `Snapshot.SourceRows`) | `null` |
+| An integer | a JSON integer |
+| A float | the shortest float32 form, as the status page shows it (`strconv.FormatFloat(v, 'f', -1, 32)`), written as a JSON number |
+| A boolean | `true` / `false` |
+| A time | RFC 3339 in UTC, to the second |
+| Fault or error codes | `"none"`, or the codes joined with `, `; `null` while the count has never been read or a source row (codes or count) is stale |
+| `device_connected` | `true` while the link is connected, `false` otherwise; never `null` |
+| `last_update` | the fast tier's last complete pass; `null` before the first; never nulled for staleness, since its age is its meaning |
+
+No value is ever replaced by a zero, and powers keep the device's sign.
+
+Example (values made up):
+
+```json
+{
+  "ac_output_energy": 15.114,
+  "ac_output_power": 140.2,
+  "backup_reserve": 10,
+  "battery_charge_energy": 9.021,
+  "battery_discharge_energy": 11.325,
+  "battery_full_capacity": 5024,
+  "battery_power": -140.15,
+  "battery_soc": 63,
+  "breaker_capacity": 16,
+  "cell_temperature_max": 21.5,
+  "cell_temperature_min": 20.1,
+  "cell_voltage_max": 3312,
+  "cell_voltage_min": 3305,
+  "device_connected": true,
+  "device_count": 1,
+  "device_error_codes": "none",
+  "device_error_count": 0,
+  "device_time": "2026-12-08T21:04:05Z",
+  "firmware_version": "1.1.7.34",
+  "grid_port_export_energy": 0.412,
+  "grid_port_import_energy": 13.22,
+  "grid_port_power": -6,
+  "inverter_frequency": 50.01,
+  "inverter_power": 134,
+  "last_update": "2026-12-08T21:04:07Z",
+  "led_brightness": 50,
+  "master_flag": 1,
+  "on_grid": true,
+  "online_device_count": 1,
+  "online_pack_count": 1,
+  "pack1_soc": 63,
+  "pack1_soh": 100,
+  "phase_type": 2,
+  "soc_lower_limit": 0,
+  "soc_upper_limit": 100,
+  "solar_energy": 0,
+  "system_fault_codes": "none",
+  "system_fault_count": 0
+}
+```
+
+Before the slow tier has been read, every slow-tier key (energy counters,
+settings, faults, cell values among them) is `null`; while the slow tier is
+stale, the same keys go `null` again although the fast keys still carry
+values.
+
+## Availability payloads
+
+| Topic | Payload | When |
+|---|---|---|
+| `ecoflow-stream/0123456789ab/availability` | `online` | in every republish pass, after discovery |
+| `ecoflow-stream/0123456789ab/availability` | `offline` | explicitly on a graceful stop; by the broker as the Last Will on an unexpected loss |
+| `ecoflow-stream/0123456789ab/device` | `online` | while `Snapshot.Ready(now)` is true |
+| `ecoflow-stream/0123456789ab/device` | `offline` | while it is false (identity never read, fast tier never completed, or fast tier older than 3 × the fast interval), and explicitly on a graceful stop |
+
+All plain text, retained, QoS 1. `Config.Availability` and
+`Config.DeviceAvailability` build them, and `homeassistant.DeviceAvailable`
+decides the device payload by `Snapshot.Ready`, the rule `/readyz` uses (see
+[`05-serve.md`](05-serve.md#endpoints)), so the page, the probe and Home
+Assistant agree on when the readings are current.

@@ -1,0 +1,34 @@
+{
+  "availability": [
+    {
+      "payload_available": "online",
+      "payload_not_available": "offline",
+      "topic": "ecoflow-stream/0123456789ab/availability"
+    },
+    {
+      "payload_available": "online",
+      "payload_not_available": "offline",
+      "topic": "ecoflow-stream/0123456789ab/device"
+    }
+  ],
+  "availability_mode": "all",
+  "default_entity_id": "binary_sensor.ecoflow_stream_on_grid",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "device_class": "power",
+  "name": "On grid",
+  "object_id": "ecoflow_stream_on_grid",
+  "payload_off": "OFF",
+  "payload_on": "ON",
+  "state_topic": "~/state",
+  "unique_id": "0123456789ab_on_grid",
+  "value_template": "{% if value_json.on_grid is none %}None{% elif value_json.on_grid %}ON{% else %}OFF{% endif %}",
+  "~": "ecoflow-stream/0123456789ab"
+}

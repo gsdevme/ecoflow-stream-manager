@@ -136,7 +136,8 @@ A serial that reads empty gives no ID.
 
 The hash is unkeyed, so the ID is not a secret: anyone who knows the serial's
 prefix could brute-force the rest from it. That is accepted for a private
-broker. MQTT publishing uses the ID in topics, unique IDs and log lines.
+broker. MQTT publishing uses the ID in topics, unique IDs and log lines
+(see [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md)).
 
 ### Ready and Stale
 
