@@ -1,12 +1,14 @@
 name: ci
 
-# Pull-request gate: runs the full verification suite from checks.yml. Nothing
-# here publishes or releases.
+# Pull-request gate: runs the full verification suite from checks.yml and
+# builds the container image without pushing it, so a broken Dockerfile or
+# .dockerignore fails before merge. Nothing here publishes or releases;
+# publishing lives only in release.yml.
 on:
   pull_request:
     branches: [master]
 
-# Deny everything at the workflow level; the job below grants read access.
+# Deny everything at the workflow level; each job grants read access only.
 permissions: {}
 
 # One run per ref: a new push to a pull request cancels the run it supersedes.
@@ -21,3 +23,47 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/checks.yml
+
+  # Build-only image check for both platforms the release publishes
+  # (linux/amd64 and linux/arm64), so a problem in the arm64 leg shows up on
+  # the pull request rather than first on a release. The Dockerfile
+  # cross-compiles: the Go toolchain runs natively on the amd64 runner for
+  # both targets and the runtime stage has no RUN, so no QEMU is needed and
+  # the second platform costs one more Go compile, not an emulated build.
+  image:
+    runs-on: ubuntu-latest
+    # A cold build of both platforms is two native Go compiles plus two base
+    # image pulls, a few minutes; a hung step fails fast instead of holding a
+    # runner for the default six hours.
+    timeout-minutes: 15
+    permissions:
+      # Read-only access is enough to check out and build; nothing is pushed,
+      # so no packages permission.
+      contents: read
+    steps:
+      # Pinned to a full commit SHA, like every action in this repo, so a
+      # re-pointed tag cannot change what runs here (this repo is public).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes, so the job token is not left in .git/config.
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          # The checked-out directory, so .dockerignore applies; the action's
+          # default Git context would fetch the ref from GitHub instead.
+          context: .
+          file: Dockerfile
+          push: false
+          platforms: linux/amd64,linux/arm64
+          # Only proves the build-argument path; the image is thrown away.
+          build-args: |
+            VERSION=pr-${{ github.event.pull_request.number }}
+          # Read the Buildx layer cache the release image job writes (same
+          # scope), which a pull request's run can read from the default
+          # branch. Deliberately no cache-to: a pull request's cache entries
+          # are readable only by that pull request, and writing them would
+          # count against the repository's cache quota and could evict the Go
+          # module and build caches the checks jobs rely on.
+          cache-from: type=gha,scope=image

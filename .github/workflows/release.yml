@@ -2,25 +2,53 @@ name: release
 
 # On every push to master (a merged pull request): re-run the verification
 # gate, then let release-please maintain the Release PR. Merging that PR makes
-# the next run cut the tag, the GitHub Release and the CHANGELOG entry.
+# the next run cut the tag, the GitHub Release and the CHANGELOG entry, and the
+# image job then builds and pushes the container image for that tag.
 #
-# Nothing is built or published here yet: the project has no Dockerfile and
-# no daemon to ship. When it does, add an image job gated on
-# `needs.release-please.outputs.release_created == 'true'` in THIS workflow,
-# because a tag pushed with GITHUB_TOKEN does not trigger other workflows.
+# The image job lives in THIS workflow, gated on release-please's
+# release_created output, because a tag pushed with GITHUB_TOKEN does not
+# trigger other workflows.
+#
+# Published image: ghcr.io/gsdevme/ecoflow-stream-manager, multi-arch
+# (linux/amd64, linux/arm64), tagged with the release tag (vX.Y.Z). latest
+# follows one rule for every trigger: it is pushed if and only if the tag
+# being built is the repository's newest release (GitHub's "latest" release)
+# at the time the image job runs. A rebuild or re-run of an older tag
+# therefore never moves latest backwards, and building the newest tag by any
+# route (the release run, a re-run of its failed image job, or a manual `tag`
+# dispatch) does move it. The package must be public on ghcr so the cluster
+# pulls it without a pull secret (a one-off setting on the package page after
+# the first push). Pull requests and branch pushes never publish.
 on:
   push:
     branches: [master]
-  # Manual re-run from the Actions tab, e.g. after a failed release-please run.
+  # Manual run from the Actions tab. With no input it re-runs release-please,
+  # e.g. after a failed run. With `tag` it also builds and pushes the image for
+  # that existing release tag: the run for the v0.1.0 release commit ended
+  # `startup_failure` although its jobs, release-please included, succeeded,
+  # so a run's result does not prove its image job ran; this redoes a missed
+  # publish by hand. Like every trigger it moves latest only when `tag` is
+  # the newest release, so it can recover the newest release's missing image
+  # (latest included), and rebuilding an older tag leaves latest alone.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and push, such as v0.2.0; latest also moves if it is the newest release. Leave empty to only re-run release-please.
+        required: false
+        type: string
+        default: ""
 
 # Deny everything at the workflow level; each job grants only what it needs.
 permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Never interrupt a run that may be cutting a tag or a release; a second
-  # push queues behind the first instead.
+  # Never interrupt a run that may be cutting a tag, a release or pushing an
+  # image; a second push queues behind the first instead. GitHub keeps one
+  # running and one pending run per group, so a newer pending run replaces an
+  # older pending one. A replaced release run is safe: the next run's
+  # release-please still cuts the release and the image job builds the tag.
+  # A replaced manual `tag` dispatch must be run again.
   cancel-in-progress: false
 
 jobs:
@@ -44,7 +72,8 @@ jobs:
       # Actions to create and approve pull requests" must also be on.
       pull-requests: write
     outputs:
-      # For a future publish job: 'true' only on the run that cut a release.
+      # Read by the image job: 'true' only on the run that cut a release,
+      # and the tag it cut (vX.Y.Z).
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
@@ -56,3 +85,105 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Builds and pushes the image for a release, and moves latest when that
+  # release is the newest (see the header). Runs only when this run cut a
+  # release, or when a manual run named a tag. `needs` also means a failed
+  # gate or release-please job publishes nothing, on a dispatch too.
+  image:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    # Two architectures, both compiled natively on the amd64 runner (the
+    # Dockerfile cross-compiles, so no QEMU), plus the push: more than the
+    # pull-request build, which pushes nothing. A hung step fails fast
+    # instead of holding a runner for the default six hours.
+    timeout-minutes: 30
+    permissions:
+      # Check out the tagged source.
+      contents: read
+      # Push to ghcr.io with this workflow's GITHUB_TOKEN; granted to this
+      # job alone.
+      packages: write
+    env:
+      # The tag to build: the release this run created; otherwise the manual
+      # input. If a dispatch also creates a release, the new release wins and
+      # the input is ignored (dispatch again for the other tag).
+      TAG: ${{ needs.release-please.outputs.release_created == 'true' && needs.release-please.outputs.tag_name || inputs.tag }}
+    steps:
+      # The manual input is free text: refuse anything but vX.Y.Z before it
+      # reaches a checkout ref or an image tag. The whole value must be
+      # exactly vX.Y.Z; a multi-line value is refused, so it cannot smuggle
+      # extra lines into the multi-line tags, labels or build-args inputs. It
+      # reaches the shell only as an environment variable, never interpolated
+      # into the script, and is not echoed back.
+      - name: Check the tag
+        run: |
+          if [[ ! $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the tag must look like v1.2.3"
+            exit 1
+          fi
+      # Decide whether this build also moves latest: only if TAG is the
+      # repository's newest release, which the API reports as the "latest"
+      # release (drafts and prereleases excluded). Deciding from the API
+      # rather than from how the run started is what keeps the rule the same
+      # for a release run, a re-run of an old run's failed job and a manual
+      # dispatch. If the API call fails or answers nothing the step fails and
+      # nothing is pushed; re-run the job rather than guess. contents: read is
+      # enough to read releases.
+      - name: Decide whether to push latest
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! newest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name); then
+            echo "::error::could not read the newest release"
+            exit 1
+          fi
+          if [[ -z $newest ]]; then
+            echo "::error::the newest release has no tag name"
+            exit 1
+          fi
+          if [[ $newest == "$TAG" ]]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Check out the tag, not the commit that triggered the run: on a
+      # dispatch github.sha is the head of master, and on a release run this
+      # still guarantees the image is exactly the tagged commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          # Pushing uses docker/login-action below, not git; keep the token
+          # out of .git/config.
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          # The checked-out tag, so .dockerignore applies.
+          context: .
+          file: Dockerfile
+          push: true
+          platforms: linux/amd64,linux/arm64
+          # Stamped into the binary: --version, the start-up log and the
+          # status page show the release tag.
+          build-args: |
+            VERSION=${{ env.TAG }}
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,mode=max,scope=image
+          # source links the package to this repository on ghcr.
+          labels: |
+            org.opencontainers.image.source=https://github.com/gsdevme/ecoflow-stream-manager
+            org.opencontainers.image.version=${{ env.TAG }}
+          # latest only when the step above found TAG to be the newest
+          # release; otherwise the line is empty, which the action ignores.
+          tags: |
+            ghcr.io/gsdevme/ecoflow-stream-manager:${{ env.TAG }}
+            ${{ steps.latest.outputs.push == 'true' && 'ghcr.io/gsdevme/ecoflow-stream-manager:latest' || '' }}
