@@ -153,13 +153,25 @@ fast interval (in whole seconds, at least 1). From top to bottom:
 - **Link**: state, since when, next retry, connections, reconnects, dial
   failures, reads, exceptions, timeouts, transport errors, slow reads, the
   slowest read (block, duration and when), and the last error with its time.
+- **MQTT**: state, device ID (or `—`), last publish (time and age, or `—`),
+  publish failures, and the last error (or `—`) with its time. The state is
+  `off` (live mode without `MQTT_BROKER_URL`),
+  `off: device reported no serial number`, `waiting for device identity`
+  (until the first identity read), `mock (discarding)` (mock mode),
+  `connected` or `disconnected` (with a broker, as the client reports it; a
+  client that could not be built shows `disconnected`). The serial number,
+  the broker's host and the MQTT password never appear. `/readyz` ignores
+  MQTT.
 - **Tiers**: for identity, fast and slow, the interval, last complete pass,
   its age, the last pass's duration, and passes, partial passes, exceptions
   and overruns.
 - **Slow reads and failures by minute past the hour (UTC)**: one row per
   minute with a non-zero count, and a total.
 - **Typed readings** by subsystem, with the sign convention in the labels;
-  `—` for a value never read or not finite. Each row shows the age (or
+  `—` for a value never read or not finite. The labels follow the Home
+  Assistant entity names: the `AC output` group's `Power`
+  (`system_consumption_power`) and the Energy group's `AC output`
+  (`energy_home_consumption`). Each row shows the age (or
   `never read`) and stale mark of the raw register it is built from, found
   through the typed core's own source mapping (`Snapshot.SourceRows`) and
   formatted as the raw table formats them; a row built from several

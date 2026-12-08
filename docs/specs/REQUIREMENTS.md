@@ -162,6 +162,7 @@ this file in the same change as the behaviour.
 - **REQ-HS-06** Device text reaches the page only as escaped template text, never as trusted HTML. → `internal/server/status.html.tmpl`
 - **REQ-HS-07** All routes are registered in one route table, `addRoutes`. → `internal/server/routes.go`
 - **REQ-HS-08** An unknown path gets 404 and a wrong method 405; every GET route also answers HEAD. → `internal/server/routes.go`
+- **REQ-HS-09** The status page has an MQTT section (state, including `waiting for device identity`, device ID, last publish, publish failures and last error), shown as off when the server has no MQTT status function; the typed section labels `system_consumption_power` and `energy_home_consumption` as "AC output"; `/readyz` ignores MQTT. → `internal/server/page.go`
 
 ## LC — `serve` lifecycle
 

@@ -418,6 +418,23 @@ successful publish, the total of failed publishes, and the last error with
 its time. These live under their own mutex, never the semaphore, so the
 status page renders while a publish is stuck.
 
+**On the status page.** `serve` adapts the bridge into the page's MQTT
+section (listed in [`05-serve.md`](05-serve.md#the-status-page)), whose
+state is one of:
+
+| State | When |
+|---|---|
+| `off` | live mode without `MQTT_BROKER_URL`: no bridge |
+| `off: device reported no serial number` | the identity was read with an empty serial number |
+| `waiting for device identity` | the device ID is not known yet |
+| `mock (discarding)` | mock mode, whatever publisher a test hooks in |
+| `connected` | with a broker, while the client reports the connection up |
+| `disconnected` | with a broker, while it reports it down, or when the client could not be built |
+
+With a service, the device ID, last publish, failures and last error come
+from `Status`; before one exists they show `—` and `0`. The page calls the
+adapter once per render and it never holds a lock across `Status`.
+
 ## Broker client
 
 `internal/mqtt` is the `Publisher` that reaches a real broker: MQTT 5

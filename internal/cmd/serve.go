@@ -128,6 +128,10 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		return fmt.Errorf("serve: %w", err)
 	}
 	bridge := newMQTTBridge(cfg, mode, log, p, hooks)
+	var mqttStatus func() server.MQTTStatus
+	if bridge != nil {
+		mqttStatus = bridge.status
+	}
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -138,7 +142,7 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		hooks.OnServe(ln.Addr().String())
 	}
 
-	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{Mode: string(cfg.Mode), Version: buildinfo.Version, Started: time.Now()}), log)
+	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{Mode: string(cfg.Mode), Version: buildinfo.Version, Started: time.Now(), MQTT: mqttStatus}), log)
 	serveErr := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
