@@ -69,7 +69,7 @@ This page says what exists today and what does not. Requirement IDs live in
 
 ## What comes next
 
-The owner runs the published image with `serve --live` in the homelab for
+The owner runs the published image with `serve --live` on their own network for
 several days to see whether stalls and reconnects occur on this unit. The
 next design adds MQTT publishing with Home Assistant discovery, built on the
 typed core; control of the device comes after that.
