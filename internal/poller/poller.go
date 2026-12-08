@@ -1,6 +1,6 @@
 // Package poller runs the single poll loop that reads the device's poll plan
 // tier by tier and publishes an immutable [telemetry.Snapshot] after every
-// read and every change of link state.
+// read and every change of link state, carrying the raw table's device ID.
 //
 // One goroutine owns the one connection: it dials, reads the identity, fast
 // and slow blocks with a minimum pace between requests, and on a lost
@@ -210,6 +210,7 @@ func (p *Poller) publish() {
 		Reading:      telemetry.Build(rows),
 		Tiers:        slices.Clone(p.tiers[:]),
 		IdentityRead: p.identityRead(),
+		DeviceID:     p.table.DeviceID(),
 		Link:         p.link,
 		Minutes:      p.obs.minutes,
 		Oddities:     p.obs.odd.Recent(),

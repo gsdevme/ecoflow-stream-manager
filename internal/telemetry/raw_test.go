@@ -30,6 +30,66 @@ func rowNamed(t *testing.T, rows []telemetry.Raw, name string) telemetry.Raw {
 	return telemetry.Raw{}
 }
 
+// identityFields decodes the 40004x10 identity block holding serial and
+// firmware 1.1.7.34, as the poller would after a read.
+func identityFields(t *testing.T, serial string) []stream.Field {
+	t.Helper()
+	reg, ok := stream.ByName("serial_number")
+	if !ok {
+		t.Fatal("no register serial_number")
+	}
+	words, err := stream.Encode(reg, stream.Value{Type: stream.String, Text: serial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := stream.DecodeSpan(stream.Span{Start: 40004, Count: 10}, append(words, 0x0101, 0x0722))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
+func TestDeviceID(t *testing.T) {
+	if got := telemetry.DeviceID("ES22SYNTH0000001"); got != "102c5e939dae" {
+		t.Errorf("DeviceID(synthetic) = %q, want 102c5e939dae", got)
+	}
+	if got := telemetry.DeviceID(""); got != "" {
+		t.Errorf("DeviceID(\"\") = %q, want empty", got)
+	}
+}
+
+func TestTableUpdateSetsDeviceID(t *testing.T) {
+	tbl := telemetry.NewTable(mustPlan(t))
+	if got := tbl.DeviceID(); got != "" {
+		t.Fatalf("DeviceID before any read = %q, want empty", got)
+	}
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	tbl.Update(identityFields(t, "ES22SYNTH0000001"), at)
+	if got := tbl.DeviceID(); got != "102c5e939dae" {
+		t.Fatalf("DeviceID = %q, want 102c5e939dae", got)
+	}
+	if got := rowNamed(t, tbl.Rows(), "serial_number").Value.Text; got != "ES22XXXXXXXXXXXX" {
+		t.Errorf("serial row = %q, want still masked", got)
+	}
+	tbl.Fail(stream.Span{Start: 40004, Count: 10}, "exception 2")
+	phase, err := stream.DecodeSpan(stream.Span{Start: 40002, Count: 1}, []uint16{2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl.Update(phase, at.Add(time.Minute))
+	if got := tbl.DeviceID(); got != "102c5e939dae" {
+		t.Errorf("DeviceID after a failure and another block = %q, want kept", got)
+	}
+}
+
+func TestTableEmptySerialHasNoDeviceID(t *testing.T) {
+	tbl := telemetry.NewTable(mustPlan(t))
+	tbl.Update(identityFields(t, ""), time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))
+	if got := tbl.DeviceID(); got != "" {
+		t.Errorf("DeviceID = %q, want empty for an empty serial", got)
+	}
+}
+
 func TestNewTableNeverRead(t *testing.T) {
 	rows := telemetry.NewTable(mustPlan(t)).Rows()
 	if len(rows) != 93 {
@@ -56,20 +116,8 @@ func TestNewTableNeverRead(t *testing.T) {
 
 func TestTableUpdateMasksAndFail(t *testing.T) {
 	tbl := telemetry.NewTable(mustPlan(t))
-	serial, ok := stream.ByName("serial_number")
-	if !ok {
-		t.Fatal("no register serial_number")
-	}
-	words, err := stream.Encode(serial, stream.Value{Type: stream.String, Text: "ES22SYNTH0000001"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	words = append(words, 0x0101, 0x0722)
 	span := stream.Span{Start: 40004, Count: 10}
-	fields, err := stream.DecodeSpan(span, words)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fields := identityFields(t, "ES22SYNTH0000001")
 	at := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
 	tbl.Update(fields, at)
 
