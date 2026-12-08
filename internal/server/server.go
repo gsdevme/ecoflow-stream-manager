@@ -9,6 +9,10 @@
 // so nothing here can leak them; device text reaches the page only as
 // escaped text nodes. The package renders [telemetry.Snapshot] and never
 // imports the poller or the Modbus client.
+//
+// The page also shows the MQTT bridge's status, supplied by a function in
+// [Options] as a plain [MQTTStatus], so the package imports neither the
+// publisher nor the broker client. /readyz ignores MQTT.
 package server
 
 import (
@@ -36,6 +40,19 @@ type Options struct {
 	Started time.Time
 	// Now is the clock; nil means [time.Now].
 	Now func() time.Time
+	// MQTT supplies the MQTT section of the status page, called once per
+	// render; nil shows MQTT as off.
+	MQTT func() MQTTStatus
+}
+
+// MQTTStatus is the MQTT bridge's status as the status page shows it: a
+// plain value the caller adapts from its publisher, so this package imports
+// neither the publisher nor the broker client. State is one of the bridge's
+// states, such as "connected"; empty strings and zero times mean none yet.
+type MQTTStatus struct {
+	State, DeviceID, LastError string
+	LastPublish, LastErrorAt   time.Time
+	Failures                   int
 }
 
 // NewServer returns the handler for every route, logging render failures to

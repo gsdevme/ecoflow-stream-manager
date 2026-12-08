@@ -18,6 +18,7 @@ import (
 	"github.com/gsdevme/ecoflow-stream-manager/internal/homeassistant"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mqtt"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/publisher"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
 )
 
 // mqttTeardownTimeout bounds each MQTT teardown step.
@@ -27,10 +28,16 @@ const mqttTeardownTimeout = 5 * time.Second
 // other modes are [publisher.ModeMock] and [publisher.ModeBroker].
 const mqttModeOff = "off"
 
-// Bridge states the status page shows before a service exists.
+// Bridge states the status page shows. Waiting and no-serial are stored
+// while there is no service; the rest are derived from the service's
+// status, except that a broker client that could not be built is stored as
+// disconnected.
 const (
-	mqttStateWaiting  = "waiting for device identity"
-	mqttStateNoSerial = "off: device reported no serial number"
+	mqttStateWaiting      = "waiting for device identity"
+	mqttStateNoSerial     = "off: device reported no serial number"
+	mqttStateMock         = "mock (discarding)"
+	mqttStateConnected    = "connected"
+	mqttStateDisconnected = "disconnected"
 )
 
 // mqttModeOf returns serve's MQTT mode: "mock" in mock mode, whatever the
@@ -115,7 +122,7 @@ func newBrokerClient(opts mqtt.Options) (mqttClient, error) {
 // service on it, stores both, connects (which does not wait for the broker)
 // and runs the loop. A device with no serial number turns MQTT off with a
 // warning; a client that cannot be built or started is logged and leaves
-// the bridge idle. It returns when ctx ends.
+// the bridge idle, shown as disconnected. It returns when ctx ends.
 func (b *mqttBridge) run(ctx context.Context) {
 	id, err := publisher.AwaitDeviceID(ctx, b.src, b.cfg.PollFastInterval)
 	if errors.Is(err, publisher.ErrNoSerial) {
@@ -158,6 +165,9 @@ func (b *mqttBridge) run(ctx context.Context) {
 	})
 	if err != nil {
 		b.log.WarnContext(ctx, "mqtt client failed", "err", err)
+		b.mu.Lock()
+		b.state = mqttStateDisconnected
+		b.mu.Unlock()
 		return
 	}
 	svc = publisher.NewService(publisher.Options{
@@ -179,17 +189,51 @@ func (b *mqttBridge) store(svc *publisher.Service, client mqttClient) {
 	b.svc, b.client = svc, client
 }
 
+// status adapts the bridge for the status page's MQTT section. With no
+// service it reports only the stored state; otherwise the service's status,
+// with the state mock (discarding) in mock mode, whatever publisher a test
+// hooked in, else connected or disconnected. It holds mu only to copy the
+// fields, never across [publisher.Service.Status].
+func (b *mqttBridge) status() server.MQTTStatus {
+	b.mu.Lock()
+	state, svc := b.state, b.svc
+	b.mu.Unlock()
+	if svc == nil {
+		return server.MQTTStatus{State: state}
+	}
+	st := svc.Status()
+	switch {
+	case st.Mode == publisher.ModeMock:
+		state = mqttStateMock
+	case st.Connected:
+		state = mqttStateConnected
+	default:
+		state = mqttStateDisconnected
+	}
+	return server.MQTTStatus{
+		State:       state,
+		DeviceID:    st.DeviceID,
+		LastPublish: st.LastPublish,
+		Failures:    st.Failures,
+		LastError:   st.LastError,
+		LastErrorAt: st.LastErrorAt,
+	}
+}
+
 // teardown runs once run has returned. It stops the client's connection-up
-// hooks, cancelling and draining a running republish pass, then publishes
-// device and bridge offline, then disconnects, each step bounded by
-// [mqttTeardownTimeout] from a context derived from ctx without its
+// hooks, cancelling a running republish pass and waiting for it, then
+// publishes device and bridge offline, then disconnects, each step bounded
+// by [mqttTeardownTimeout] from a context derived from ctx without its
 // cancellation, since ctx has usually ended. Steps for a client or service
 // that was never built are skipped. Failures are logged at Warn and never
 // change serve's result.
 //
 // The order is what keeps online from being the last retained availability
-// message: run has stopped the loop, so no tick follows, and StopHooks has
-// drained every republish pass before Offline takes the publish slot.
+// message: run has stopped the loop, so no tick follows. StopHooks's wait
+// is bounded, so a pass can outlive it, but its context is already
+// cancelled: it checks that context before every message, and Offline
+// cannot take the publish slot while the pass holds it, so a stalled pass
+// can make Offline time out but cannot publish online after it.
 func (b *mqttBridge) teardown(ctx context.Context) {
 	b.mu.Lock()
 	svc, client := b.svc, b.client

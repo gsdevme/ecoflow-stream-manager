@@ -36,6 +36,7 @@ type statusView struct {
 	// or 0 for no refresh tag.
 	RefreshSeconds int
 	Link           []fieldView
+	MQTT           []fieldView
 	Tiers          []tierView
 	// Minutes holds only the minutes past the hour with a non-zero count.
 	Minutes      []minuteView
@@ -97,7 +98,8 @@ type oddityView struct {
 	Register, Kind, Value, FirstSeen, LastSeen, Count string
 }
 
-// buildStatusView formats snap, as of now, for the status page.
+// buildStatusView formats snap, as of now, for the status page, with the
+// MQTT section from opts.MQTT, called once.
 func buildStatusView(snap *telemetry.Snapshot, opts Options, now time.Time) statusView {
 	_, ready := snap.Readiness(now)
 	v := statusView{
@@ -108,6 +110,7 @@ func buildStatusView(snap *telemetry.Snapshot, opts Options, now time.Time) stat
 		Ready:          ready,
 		RefreshSeconds: refreshSeconds(snap.Tier(stream.TierFast).Interval),
 		Link:           linkFields(snap.Link, now),
+		MQTT:           mqttFields(opts.MQTT, now),
 		LinkDown:       linkDown(snap.Link, now),
 		Typed:          typedGroups(snap, now),
 	}
@@ -165,6 +168,23 @@ func linkFields(l telemetry.Link, now time.Time) []fieldView {
 		{Label: "Slowest read", Value: slowest},
 		{Label: "Last error", Value: lastErr},
 		{Label: "Last error at", Value: formatTimeAge(l.LastErrorAt, now)},
+	}
+}
+
+// mqttFields formats the MQTT status f returns, calling it once, with ages
+// at now; a nil f shows MQTT as off.
+func mqttFields(f func() MQTTStatus, now time.Time) []fieldView {
+	st := MQTTStatus{State: "off"}
+	if f != nil {
+		st = f()
+	}
+	return []fieldView{
+		{Label: "State", Value: st.State},
+		{Label: "Device ID", Value: orDash(st.DeviceID)},
+		{Label: "Last publish", Value: formatTimeAge(st.LastPublish, now)},
+		{Label: "Publish failures", Value: strconv.Itoa(st.Failures)},
+		{Label: "Last error", Value: orDash(st.LastError)},
+		{Label: "Last error at", Value: formatTimeAge(st.LastErrorAt, now)},
 	}
 }
 
@@ -287,8 +307,8 @@ func typedGroups(snap *telemetry.Snapshot, now time.Time) []groupView {
 			f("Active power (+ generation / − charge)", integer(r.Inverter.ActivePowerW), "W", &r.Inverter.ActivePowerW),
 			f("Frequency", float(r.Inverter.FrequencyHz), "Hz", &r.Inverter.FrequencyHz),
 		}},
-		{"Home", []typedView{
-			f("Consumption", float(r.Home.ConsumptionW), "W", &r.Home.ConsumptionW),
+		{"AC output", []typedView{
+			f("Power", float(r.Home.ConsumptionW), "W", &r.Home.ConsumptionW),
 		}},
 		{"Energy", []typedView{
 			f("Grid import", float(r.Energy.GridImportKWh), "kWh", &r.Energy.GridImportKWh),
@@ -296,7 +316,7 @@ func typedGroups(snap *telemetry.Snapshot, now time.Time) []groupView {
 			f("Battery charge", float(r.Energy.BatteryChargeKWh), "kWh", &r.Energy.BatteryChargeKWh),
 			f("Battery discharge", float(r.Energy.BatteryDischargeKWh), "kWh", &r.Energy.BatteryDischargeKWh),
 			f("Solar", float(r.Energy.SolarKWh), "kWh", &r.Energy.SolarKWh),
-			f("Home consumption", float(r.Energy.HomeConsumptionKWh), "kWh", &r.Energy.HomeConsumptionKWh),
+			f("AC output", float(r.Energy.HomeConsumptionKWh), "kWh", &r.Energy.HomeConsumptionKWh),
 		}},
 		{"Faults", []typedView{
 			f("System fault count", integer(r.Faults.SystemFaultCount), "", &r.Faults.SystemFaultCount),

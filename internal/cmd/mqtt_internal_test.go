@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mqtt"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/publisher"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry/telemetrytest"
 )
@@ -361,5 +363,79 @@ func TestMQTTBridgeNothingBeforeDeviceID(t *testing.T) {
 		cancel()
 		<-done
 		b.teardown(ctx)
+	})
+}
+
+func TestMQTTBridgeStatus(t *testing.T) {
+	t.Run("waiting", func(t *testing.T) {
+		var made atomic.Int32
+		b := fakeBrokerBridge(slog.New(slog.DiscardHandler), fixedSource{}, &fakeClient{}, &made)
+		if got, want := b.status(), (server.MQTTStatus{State: "waiting for device identity"}); got != want {
+			t.Errorf("status = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("no serial", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			snap := *telemetrytest.Snapshot(t, time.Now(), nil)
+			snap.DeviceID = ""
+			snap.IdentityRead = true
+			var made atomic.Int32
+			b := fakeBrokerBridge(slog.New(slog.DiscardHandler), fixedSource{&snap}, &fakeClient{}, &made)
+			b.run(t.Context())
+			if got, want := b.status(), (server.MQTTStatus{State: "off: device reported no serial number"}); got != want {
+				t.Errorf("status = %+v, want %+v", got, want)
+			}
+		})
+	})
+	t.Run("broker", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fc := &fakeClient{}
+			fc.connected.Store(true)
+			var made atomic.Int32
+			b := fakeBrokerBridge(slog.New(slog.DiscardHandler), fixedSource{telemetrytest.Snapshot(t, time.Now(), nil)}, fc, &made)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { b.run(ctx); close(done) }()
+			synctest.Wait()
+			for _, tc := range []struct {
+				connected bool
+				want      string
+			}{{true, "connected"}, {false, "disconnected"}} {
+				fc.connected.Store(tc.connected)
+				got := b.status()
+				if got.State != tc.want || got.DeviceID != "102c5e939dae" {
+					t.Errorf("connected %t: State, DeviceID = %q, %q, want %q, 102c5e939dae", tc.connected, got.State, got.DeviceID, tc.want)
+				}
+			}
+			cancel()
+			<-done
+			b.teardown(ctx)
+		})
+	})
+	t.Run("client not built", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newMQTTBridge(brokerConfig(), "broker", slog.New(slog.DiscardHandler), fixedSource{telemetrytest.Snapshot(t, time.Now(), nil)}, Hooks{})
+			b.newClient = func(mqtt.Options) (mqttClient, error) { return nil, errors.New("mqtt: invalid broker URL") }
+			b.run(t.Context())
+			if got, want := b.status(), (server.MQTTStatus{State: "disconnected"}); got != want {
+				t.Errorf("status = %+v, want %+v", got, want)
+			}
+		})
+	})
+	t.Run("mock", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newMQTTBridge(mockConfig(), "mock", slog.New(slog.DiscardHandler), fixedSource{telemetrytest.Snapshot(t, time.Now(), nil)}, Hooks{MQTTPublisher: publisher.NewRecording()})
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { b.run(ctx); close(done) }()
+			synctest.Wait()
+			got := b.status()
+			if got.State != "mock (discarding)" || got.DeviceID != "102c5e939dae" || got.LastPublish.IsZero() {
+				t.Errorf("status = %+v, want mock (discarding), 102c5e939dae and a last publish", got)
+			}
+			cancel()
+			<-done
+			b.teardown(ctx)
+		})
 	})
 }

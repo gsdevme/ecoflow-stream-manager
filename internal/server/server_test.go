@@ -91,11 +91,18 @@ func testSnapshot(t *testing.T, overrides map[string]stream.Value) *telemetry.Sn
 	}
 }
 
-// get issues method on path against a server for snap and returns the
-// response with its body read.
+// get issues method on path against a server for snap with [testOptions]
+// and returns the response with its body read.
 func get(t *testing.T, snap *telemetry.Snapshot, method, path string) (*http.Response, string) {
 	t.Helper()
-	srv := httptest.NewServer(server.NewServer(slog.New(slog.DiscardHandler), fakeSource{snap}, testOptions()))
+	return getWith(t, snap, testOptions(), method, path)
+}
+
+// getWith issues method on path against a server for snap with opts and
+// returns the response with its body read.
+func getWith(t *testing.T, snap *telemetry.Snapshot, opts server.Options, method, path string) (*http.Response, string) {
+	t.Helper()
+	srv := httptest.NewServer(server.NewServer(slog.New(slog.DiscardHandler), fakeSource{snap}, opts))
 	t.Cleanup(srv.Close)
 	req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, nil)
 	if err != nil {
@@ -262,5 +269,82 @@ func TestStatusShowsVersion(t *testing.T) {
 	body := statusPage(t, testSnapshot(t, nil))
 	if want := "<dt>Version</dt><dd>v9.9.9</dd>"; !strings.Contains(body, want) {
 		t.Errorf("status page lacks %q", want)
+	}
+}
+
+// mqttSection returns the part of body from the MQTT heading to the next
+// section heading, failing when the page has no MQTT section. Assertions
+// are scoped to it because the Link section has rows with the same labels.
+func mqttSection(t *testing.T, body string) string {
+	t.Helper()
+	_, section, ok := strings.Cut(body, "<h2>MQTT</h2>")
+	if !ok {
+		t.Fatal("body lacks <h2>MQTT</h2>")
+	}
+	section, _, _ = strings.Cut(section, "<h2>")
+	return section
+}
+
+func TestStatusShowsMQTTSection(t *testing.T) {
+	opts := testOptions()
+	opts.MQTT = func() server.MQTTStatus { return server.MQTTStatus{State: "connected", DeviceID: "0123456789ab"} }
+	resp, body := getWith(t, testSnapshot(t, nil), opts, http.MethodGet, "/")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
+	}
+	section := mqttSection(t, body)
+	for _, want := range []string{
+		`<th scope="row">State</th><td>connected</td>`,
+		`<th scope="row">Device ID</th><td>0123456789ab</td>`,
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("MQTT section lacks %s", want)
+		}
+	}
+	link, mqtt, tiers := strings.Index(body, "<h2>Link</h2>"), strings.Index(body, "<h2>MQTT</h2>"), strings.Index(body, "<h2>Tiers</h2>")
+	if link < 0 || mqtt < link || tiers < mqtt {
+		t.Errorf("headings at Link %d, MQTT %d, Tiers %d; want MQTT between Link and Tiers", link, mqtt, tiers)
+	}
+
+	off := mqttSection(t, statusPage(t, testSnapshot(t, nil)))
+	if want := `<th scope="row">State</th><td>off</td>`; !strings.Contains(off, want) {
+		t.Errorf("MQTT section with no MQTT func lacks %s", want)
+	}
+}
+
+func TestStatusShowsACOutputLabels(t *testing.T) {
+	body := statusPage(t, testSnapshot(t, nil))
+	_, group, ok := strings.Cut(body, `<h3>AC output</h3>`)
+	if !ok {
+		t.Fatal("body lacks <h3>AC output</h3>")
+	}
+	group, _, _ = strings.Cut(group, "</table>")
+	if want := `<th scope="row">Power</th><td class="num">312.5</td>`; !strings.Contains(group, want) {
+		t.Errorf("AC output group lacks %s", want)
+	}
+	if want := `<th scope="row">AC output</th><td class="num">0</td>`; !strings.Contains(body, want) {
+		t.Errorf("body lacks %s", want)
+	}
+	for _, old := range []string{"<h3>Home</h3>", "Home consumption"} {
+		if strings.Contains(body, old) {
+			t.Errorf("body still contains %s", old)
+		}
+	}
+}
+
+func TestReadyzIgnoresMQTT(t *testing.T) {
+	down := testOptions()
+	down.MQTT = func() server.MQTTStatus { return server.MQTTStatus{State: "disconnected", Failures: 9} }
+	resp, body := getWith(t, testSnapshot(t, nil), down, http.MethodGet, "/readyz")
+	if resp.StatusCode != http.StatusOK || body != "ready\n" {
+		t.Errorf("/readyz with MQTT disconnected = %d %q, want 200 \"ready\\n\"", resp.StatusCode, body)
+	}
+
+	stale := testSnapshot(t, nil)
+	stale.Tiers[1].LastComplete = t0.Add(-time.Minute)
+	up := testOptions()
+	up.MQTT = func() server.MQTTStatus { return server.MQTTStatus{State: "connected"} }
+	if resp, _ := getWith(t, stale, up, http.MethodGet, "/readyz"); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("/readyz stale with MQTT connected = %d, want 503", resp.StatusCode)
 	}
 }

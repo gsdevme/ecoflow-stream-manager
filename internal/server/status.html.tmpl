@@ -55,6 +55,15 @@ dl.summary dd { margin: 0; }
 </section>
 
 <section>
+<h2>MQTT</h2>
+<div class="scroll"><table>
+<tbody>
+{{range .MQTT}}<tr><th scope="row">{{.Label}}</th><td>{{.Value}}</td></tr>
+{{end}}</tbody>
+</table></div>
+</section>
+
+<section>
 <h2>Tiers</h2>
 <div class="scroll"><table>
 <thead><tr><th scope="col">Tier</th><th scope="col">Interval</th><th scope="col">Last complete</th><th scope="col">Age</th><th scope="col">Last pass</th><th scope="col">Passes</th><th scope="col">Partial</th><th scope="col">Exceptions</th><th scope="col">Overruns</th></tr></thead>

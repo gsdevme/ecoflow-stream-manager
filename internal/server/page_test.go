@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,5 +204,82 @@ func TestBuildStatusViewVersion(t *testing.T) {
 				t.Errorf("Version = %q, want %q", v.Version, tc.want)
 			}
 		})
+	}
+}
+
+func TestMQTTFields(t *testing.T) {
+	at := viewNow.Add(-3 * time.Second)
+	cases := []struct {
+		name string
+		f    func() MQTTStatus
+		want []string // the six values, in row order
+	}{
+		{"off", nil, []string{"off", "—", "—", "0", "—", "—"}},
+		{"no serial", func() MQTTStatus { return MQTTStatus{State: "off: device reported no serial number"} },
+			[]string{"off: device reported no serial number", "—", "—", "0", "—", "—"}},
+		{"waiting", func() MQTTStatus { return MQTTStatus{State: "waiting for device identity"} },
+			[]string{"waiting for device identity", "—", "—", "0", "—", "—"}},
+		{"mock", func() MQTTStatus {
+			return MQTTStatus{State: "mock (discarding)", DeviceID: "0123456789ab", LastPublish: at}
+		}, []string{"mock (discarding)", "0123456789ab", "2026-12-07 10:59:59 UTC (3s ago)", "0", "—", "—"}},
+		{"connected", func() MQTTStatus {
+			return MQTTStatus{State: "connected", DeviceID: "0123456789ab", LastPublish: at,
+				Failures: 2, LastError: "mqtt: publish x: timeout", LastErrorAt: at}
+		}, []string{"connected", "0123456789ab", "2026-12-07 10:59:59 UTC (3s ago)", "2",
+			"mqtt: publish x: timeout", "2026-12-07 10:59:59 UTC (3s ago)"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, f := range mqttFields(tc.f, viewNow) {
+				got = append(got, f.Value)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("values = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMQTTFieldsLabels(t *testing.T) {
+	var got []string
+	for _, f := range mqttFields(nil, viewNow) {
+		got = append(got, f.Label)
+	}
+	want := []string{"State", "Device ID", "Last publish", "Publish failures", "Last error", "Last error at"}
+	if !slices.Equal(got, want) {
+		t.Errorf("labels = %v, want %v", got, want)
+	}
+}
+
+func TestTypedLabelsACOutput(t *testing.T) {
+	groups := typedGroups(viewSnapshot(t, 5*time.Second), viewNow)
+	var acOutput, energy *groupView
+	for i, g := range groups {
+		switch g.Name {
+		case "AC output":
+			acOutput = &groups[i]
+		case "Energy":
+			energy = &groups[i]
+		case "Home":
+			t.Error("a group is still named Home")
+		}
+		for _, f := range g.Fields {
+			if f.Label == "Home consumption" {
+				t.Errorf("group %s has a field labelled Home consumption", g.Name)
+			}
+		}
+	}
+	if acOutput == nil {
+		t.Fatal("no group named AC output")
+	}
+	if len(acOutput.Fields) != 1 || acOutput.Fields[0].Label != "Power" {
+		t.Errorf("AC output fields = %+v, want one labelled Power", acOutput.Fields)
+	}
+	if energy == nil {
+		t.Fatal("no group named Energy")
+	}
+	if last := energy.Fields[len(energy.Fields)-1]; last.Label != "AC output" {
+		t.Errorf("Energy's last field is labelled %q, want AC output", last.Label)
 	}
 }
