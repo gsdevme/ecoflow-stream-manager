@@ -91,3 +91,63 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make build
+
+  # Real-broker tests of internal/mqtt: the Last Will, a reconnect and
+  # retained delivery, which no unit test can observe. Mosquitto starts from
+  # a `docker run` step rather than a `services:` entry because a service
+  # container cannot override its command, and the job starts the broker
+  # with the image's no-authentication config named on the command line.
+  mqtt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      MODE: mock
+      # Loopback only; the tests refuse any other host.
+      MQTT_TEST_BROKER_URL: mqtt://127.0.0.1:1883
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # eclipse-mosquitto:2 (2.1.4-alpine when pinned), by multi-platform
+      # index digest so a re-pointed tag cannot change the broker under test;
+      # refresh by hand with `docker buildx imagetools inspect`. The job
+      # passes the image's bundled no-authentication config,
+      # /mosquitto-no-auth.conf, explicitly, and publishes port 1883 on
+      # 127.0.0.1 only, so the unauthenticated throwaway broker is reachable
+      # from this runner alone.
+      #
+      # Readiness is an MQTT handshake through the published port, not a bare
+      # TCP connect: Docker's port forwarding can accept a TCP connection on
+      # 127.0.0.1:1883 before Mosquitto listens, so only a CONNACK proves the
+      # broker itself is accepting clients. The bytes are an MQTT 3.1.1 CONNECT (clean
+      # session, keepalive 60 s, empty client ID, which a clean session
+      # allows); 20 02 00 00 is a CONNACK with return code 0, accepted. Each
+      # attempt is capped at 5 s so a forwarder that holds the socket open
+      # cannot stall the loop. The check runs inside an `if` so the step's
+      # `set -e` does not end the loop on a failed attempt.
+      - name: Start Mosquitto
+        run: |
+          docker run --detach --name mosquitto --publish 127.0.0.1:1883:1883 \
+            eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4 \
+            /usr/sbin/mosquitto -c /mosquitto-no-auth.conf
+          connack() {
+            timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1883 &&
+              printf "\x10\x0c\x00\x04MQTT\x04\x02\x00\x3c\x00\x00" >&3 &&
+              head -c 4 <&3' 2>/dev/null | od -An -tx1 | tr -d ' \n'
+          }
+          for _ in $(seq 30); do
+            if [ "$(connack)" = "20020000" ]; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - run: make test-mqtt
+      # The broker's own log is the only record of why it refused to start or
+      # dropped a test's connection; print it whenever an earlier step failed.
+      - name: Mosquitto log
+        if: failure()
+        run: docker logs mosquitto

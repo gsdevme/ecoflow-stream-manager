@@ -180,6 +180,17 @@ The status page is unauthenticated (see [`05-serve.md`](05-serve.md#security)),
 so expose it beyond the cluster only deliberately; `kubectl port-forward` is
 enough to look at it.
 
+**Stop grace period.** On a stop signal `serve` publishes MQTT `offline`
+before it stops the poller and HTTP (see
+[`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#start-up-and-teardown)).
+Its three MQTT teardown steps and the HTTP shutdown are bounded by 5 s
+each, so with a broker that has stalled a clean stop can take up to about
+20 s. Give the container a stop grace period of at least that, or it is
+killed before `offline` is published: Kubernetes' default
+`terminationGracePeriodSeconds` of 30 s is enough; Docker's default of
+10 s is not (`docker stop --time 30`, or `stop_grace_period: 30s` in
+Compose).
+
 ## Build and publish
 
 - **Pull requests.** The `image` job in `.github/workflows/ci.yml` builds the
