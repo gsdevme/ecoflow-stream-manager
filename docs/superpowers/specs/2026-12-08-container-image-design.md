@@ -50,7 +50,7 @@ authoritative.
 
 `serve` polls the Stream AC 5000 read-only and serves a status page,
 `/healthz` and `/readyz`, but it only runs from a local build. The owner
-wants it running in the homelab now, still read-only, to gather real
+wants it running continuously now, still read-only, to gather real
 readings (stalls, reconnects, the unconfirmed grid-power sign) before the
 MQTT design is written. That needs a published container image whose
 version can be read from the running process.
