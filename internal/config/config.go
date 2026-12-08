@@ -3,8 +3,9 @@
 // take a lookup function rather than reading the process environment, so
 // callers decide where values come from and tests never touch .env.
 //
-// The device host never leaves the environment: a Config logs and formats it
-// as REDACTED, and no validation error quotes it.
+// The device host, the MQTT broker's host and the MQTT password never leave
+// the environment: a Config logs and formats each as REDACTED, and no
+// validation error quotes any of them.
 package config
 
 import (
@@ -13,6 +14,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +43,12 @@ const (
 	defaultPollPace         = 100 * time.Millisecond
 	defaultHTTPAddr         = ":8080"
 
+	defaultMQTTClientID      = "ecoflow-stream-manager"
+	defaultMQTTTopicPrefix   = "ecoflow-stream"
+	defaultHADiscoveryPrefix = "homeassistant"
+	defaultHAObjectIDPrefix  = "ecoflow_stream"
+	maxMQTTClientIDLen       = 23
+
 	minPollFastInterval = 2 * time.Second
 	maxPollFastInterval = time.Minute
 	maxPollSlowInterval = time.Hour
@@ -51,6 +60,11 @@ const (
 // is empty. The POLL_* intervals and pace, and HTTP_ADDR, the status page's
 // listen address, are used only by serve: [LoadServe] reads them in every
 // mode, and [Load] leaves their defaults in place.
+//
+// The MQTT and Home Assistant fields are serve-only as well. [LoadServe]
+// reads the broker fields (MQTT_BROKER_URL, MQTT_USERNAME, MQTT_PASSWORD and
+// MQTT_CLIENT_ID) only in ModeLive, so in ModeMock they hold their defaults
+// and MQTTBrokerURL is empty; it reads the three prefixes in every mode.
 type Config struct {
 	Mode          Mode
 	DeviceHost    string
@@ -64,14 +78,23 @@ type Config struct {
 	PollSlowInterval time.Duration
 	PollPace         time.Duration
 	HTTPAddr         string
+
+	MQTTBrokerURL     string
+	MQTTUsername      string
+	MQTTPassword      string
+	MQTTClientID      string
+	MQTTTopicPrefix   string
+	HADiscoveryPrefix string
+	HAObjectIDPrefix  string
 }
 
 // Load reads the configuration every command uses through getenv, applying a
 // default for every unset or empty variable. It neither reads nor validates
 // the serve-only variables (POLL_FAST_INTERVAL, POLL_SLOW_INTERVAL,
-// POLL_PACE, HTTP_ADDR), whose fields keep their defaults, so a command that
-// does not use them is not refused over them. It reports every problem at
-// once, joined with errors.Join, and returns a nil Config if there is any.
+// POLL_PACE, HTTP_ADDR and the MQTT_* and HA_* variables), whose fields keep
+// their defaults, so a command that does not use them is not refused over
+// them. It reports every problem at once, joined with errors.Join, and
+// returns a nil Config if there is any.
 func Load(getenv func(string) string) (*Config, error) {
 	cfg, errs := load(getenv)
 	if err := errors.Join(errs...); err != nil {
@@ -80,13 +103,15 @@ func Load(getenv func(string) string) (*Config, error) {
 	return cfg, nil
 }
 
-// LoadServe reads what [Load] reads and also the serve-only variables, with
-// the same defaults and rules in every mode. It reports every problem, of
-// either set, at once, joined with errors.Join, and returns a nil Config if
-// there is any.
+// LoadServe reads what [Load] reads and also the serve-only variables: the
+// polling and HTTP variables and the MQTT prefixes in every mode, the MQTT
+// broker variables in ModeLive only. It reports every problem, of either
+// set, at once, joined with errors.Join, and returns a nil Config if there is
+// any.
 func LoadServe(getenv func(string) string) (*Config, error) {
 	cfg, errs := load(getenv)
 	errs = append(errs, cfg.loadPolling(getenv)...)
+	errs = append(errs, cfg.loadMQTT(getenv)...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -108,6 +133,11 @@ func load(getenv func(string) string) (*Config, []error) {
 		PollSlowInterval: defaultPollSlowInterval,
 		PollPace:         defaultPollPace,
 		HTTPAddr:         defaultHTTPAddr,
+
+		MQTTClientID:      defaultMQTTClientID,
+		MQTTTopicPrefix:   defaultMQTTTopicPrefix,
+		HADiscoveryPrefix: defaultHADiscoveryPrefix,
+		HAObjectIDPrefix:  defaultHAObjectIDPrefix,
 	}
 	var errs []error
 
@@ -214,6 +244,150 @@ func (c *Config) loadPolling(getenv func(string) string) []error {
 	return errs
 }
 
+// loadMQTT reads the MQTT and Home Assistant variables into c and returns one
+// error per invalid variable. The three prefixes are read in every mode; the
+// broker URL, user name, password and client ID only in ModeLive. Errors
+// about MQTT_BROKER_URL never include its value, and MQTT_PASSWORD is never
+// validated or quoted.
+func (c *Config) loadMQTT(getenv func(string) string) []error {
+	var errs []error
+
+	if c.Mode == ModeLive {
+		if v := getenv("MQTT_BROKER_URL"); v != "" {
+			if err := checkBrokerURL(v); err != nil {
+				errs = append(errs, err)
+			} else {
+				c.MQTTBrokerURL = v
+			}
+		}
+		c.MQTTUsername = getenv("MQTT_USERNAME")
+		c.MQTTPassword = getenv("MQTT_PASSWORD")
+		if v := getenv("MQTT_CLIENT_ID"); v != "" {
+			if validClientID(v) {
+				c.MQTTClientID = v
+			} else {
+				errs = append(errs, fmt.Errorf("MQTT_CLIENT_ID %q: want 1 to 23 characters of 0-9, A-Z, a-z, _ and -", v))
+			}
+		}
+	}
+	if v := getenv("MQTT_TOPIC_PREFIX"); v != "" {
+		if validTopicPrefix(v) {
+			c.MQTTTopicPrefix = v
+		} else {
+			errs = append(errs, fmt.Errorf("MQTT_TOPIC_PREFIX %q: want a topic without +, #, NUL or a leading or trailing /", v))
+		}
+	}
+	if v := getenv("HA_DISCOVERY_PREFIX"); v != "" {
+		if validTopicPrefix(v) {
+			c.HADiscoveryPrefix = v
+		} else {
+			errs = append(errs, fmt.Errorf("HA_DISCOVERY_PREFIX %q: want a topic without +, #, NUL or a leading or trailing /", v))
+		}
+	}
+	if v := getenv("HA_OBJECT_ID_PREFIX"); v != "" {
+		if validObjectIDPrefix(v) {
+			c.HAObjectIDPrefix = v
+		} else {
+			errs = append(errs, fmt.Errorf("HA_OBJECT_ID_PREFIX %q: want lower-case letters, digits and underscores only", v))
+		}
+	}
+	return errs
+}
+
+// brokerSchemes are the MQTT_BROKER_URL schemes autopaho dials.
+var brokerSchemes = []string{"mqtt", "tcp", "mqtts", "ssl", "tls", "ws", "wss"}
+
+// checkBrokerURL reports whether raw is a broker URL the MQTT client can
+// dial: it parses, carries no user information, has one of the schemes
+// autopaho dials and names a host, checked in that order. Each error is a
+// fixed message naming only the variable; it never wraps url.Parse's error,
+// whose text quotes the whole input, credentials included.
+func checkBrokerURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("MQTT_BROKER_URL: not a valid URL")
+	}
+	if u.User != nil {
+		return errors.New("MQTT_BROKER_URL: must not contain a user name or password; use MQTT_USERNAME and MQTT_PASSWORD")
+	}
+	if !slices.Contains(brokerSchemes, u.Scheme) {
+		return errors.New("MQTT_BROKER_URL: scheme must be one of mqtt, tcp, mqtts, ssl, tls, ws, wss")
+	}
+	if u.Hostname() == "" {
+		return errors.New("MQTT_BROKER_URL: missing host")
+	}
+	return nil
+}
+
+// validTopicPrefix reports whether s can start an MQTT topic name: non-empty,
+// free of the wildcards + and #, free of NUL, and without a leading or
+// trailing / that would add an empty level.
+func validTopicPrefix(s string) bool {
+	return s != "" && !strings.ContainsAny(s, "+#\x00") &&
+		!strings.HasPrefix(s, "/") && !strings.HasSuffix(s, "/")
+}
+
+// validClientID reports whether s is 1 to 23 characters of [0-9A-Za-z_-],
+// the client identifiers every MQTT 3.1.1 broker must accept.
+func validClientID(s string) bool {
+	if s == "" || len(s) > maxMQTTClientIDLen {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validObjectIDPrefix reports whether s matches ^[a-z0-9_]+$, the slug Home
+// Assistant accepts in an entity ID.
+func validObjectIDPrefix(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// redactBrokerURL returns raw with its host replaced by REDACTED: "" for an
+// empty URL, otherwise <scheme>://REDACTED, plus :<port> when the URL has
+// one. The path and query are dropped. A URL that does not parse or has a
+// scheme outside brokerSchemes, possible only in a Config built by hand, is
+// reduced to REDACTED, since url.Parse reads a bare host:port as a scheme.
+func redactBrokerURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !slices.Contains(brokerSchemes, u.Scheme) {
+		return redacted
+	}
+	s := u.Scheme + "://" + redacted
+	if p := u.Port(); p != "" {
+		s += ":" + p
+	}
+	return s
+}
+
+// redactSecret returns REDACTED for a set secret and "" for an unset one, so
+// the log shows whether it is set without showing it.
+func redactSecret(s string) string {
+	if s == "" {
+		return ""
+	}
+	return redacted
+}
+
 // parseDurationIn parses s as a Go duration and reports whether it parsed and
 // lies within [lo, hi].
 func parseDurationIn(s string, lo, hi time.Duration) (time.Duration, bool) {
@@ -256,6 +430,12 @@ func parseLevel(s string) (slog.Level, bool) {
 	return 0, false
 }
 
+// MQTTEnabled reports whether serve publishes to an MQTT broker: only in
+// ModeLive with MQTT_BROKER_URL set. Mock mode never dials a broker.
+func (c *Config) MQTTEnabled() bool {
+	return c.Mode == ModeLive && c.MQTTBrokerURL != ""
+}
+
 // DeviceAddr returns the device's host:port dial address, bracketing an IPv6
 // host.
 func (c *Config) DeviceAddr() string {
@@ -263,7 +443,10 @@ func (c *Config) DeviceAddr() string {
 }
 
 // LogValue implements slog.LogValuer. It logs every field as a group, with
-// device_host always REDACTED; http_addr is the daemon's own listen address
+// device_host always REDACTED, mqtt_broker_url with its host replaced by
+// REDACTED (scheme and port kept for an accepted scheme; a URL that does not
+// parse or has another scheme is REDACTED whole) and mqtt_password REDACTED
+// when set and empty when not; http_addr is the daemon's own listen address
 // and is logged as is. The serve-only fields are logged even from [Load],
 // where they hold their defaults. Its value receiver keeps a copied Config
 // redacted as well as a *Config.
@@ -280,11 +463,18 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("poll_slow_interval", c.PollSlowInterval),
 		slog.Duration("poll_pace", c.PollPace),
 		slog.String("http_addr", c.HTTPAddr),
+		slog.String("mqtt_broker_url", redactBrokerURL(c.MQTTBrokerURL)),
+		slog.String("mqtt_username", c.MQTTUsername),
+		slog.String("mqtt_password", redactSecret(c.MQTTPassword)),
+		slog.String("mqtt_client_id", c.MQTTClientID),
+		slog.String("mqtt_topic_prefix", c.MQTTTopicPrefix),
+		slog.String("ha_discovery_prefix", c.HADiscoveryPrefix),
+		slog.String("ha_object_id_prefix", c.HAObjectIDPrefix),
 	)
 }
 
 // String formats the same fields as LogValue as space-separated key=value
-// pairs, with the device host REDACTED.
+// pairs, with the device host, the broker host and the password REDACTED.
 func (c Config) String() string {
 	var b strings.Builder
 	for i, a := range c.LogValue().Group() {

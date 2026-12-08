@@ -52,12 +52,15 @@ this file in the same change as the behaviour.
 - **REQ-CF-07** The device host is never printed: `LogValue`, `String` and `GoString` show `device_host` as `REDACTED`, with value receivers so a copied `Config` is redacted too, and no validation error quotes the host. → `internal/config/config.go`
 - **REQ-CF-08** `DeviceAddr` joins host and port for dialling, bracketing an IPv6 host. → `internal/config/config.go`
 - **REQ-CF-09** Logs are written with `log/slog` to stderr, using a JSON handler when `LOG_FORMAT=json` and a text handler otherwise, at `LOG_LEVEL`. → `internal/cmd/root.go`
-- **REQ-CF-10** `.env.dist` lists every variable with its default and ships `MODE=mock` and an empty `DEVICE_HOST`. → `.env.dist`
+- **REQ-CF-10** `.env.dist` lists every variable with its default and ships `MODE=mock`, an empty `DEVICE_HOST` and an empty `MQTT_BROKER_URL`. → `.env.dist`
 - **REQ-CF-11** `config.LoadServe` reads `POLL_FAST_INTERVAL`, which defaults to 5s and must be a Go duration from 2s to 1m. → `internal/config/config.go`
 - **REQ-CF-12** `POLL_SLOW_INTERVAL` defaults to 60s and must be a Go duration from the effective fast interval to 1h. → `internal/config/config.go`
 - **REQ-CF-13** `POLL_PACE` defaults to 100ms and must be a Go duration from 0 to 1s. → `internal/config/config.go`
 - **REQ-CF-14** `HTTP_ADDR` defaults to `:8080` and must be `host:port` with a decimal port 0–65535; an empty host means all interfaces and port 0 is allowed. → `internal/config/config.go`
-- **REQ-CF-15** The four polling and HTTP variables are serve-only: `config.LoadServe` validates them in every mode, their errors joined with the rest; `config.Load` (used by `capture`) neither reads nor validates them and keeps their defaults; `LogValue` logs them. → `internal/config/config.go`
+- **REQ-CF-15** The polling, HTTP and MQTT variables are serve-only: `config.LoadServe` validates `POLL_FAST_INTERVAL`, `POLL_SLOW_INTERVAL`, `POLL_PACE`, `HTTP_ADDR`, `MQTT_TOPIC_PREFIX`, `HA_DISCOVERY_PREFIX` and `HA_OBJECT_ID_PREFIX` in every mode and the other MQTT variables in live mode, their errors joined with the rest; `config.Load` (used by `capture`) neither reads nor validates any of them and keeps their defaults; `LogValue` logs them. → `internal/config/config.go`
+- **REQ-CF-16** `config.LoadServe` reads `MQTT_BROKER_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD` and `MQTT_CLIENT_ID` (default `ecoflow-stream-manager`) only when `MODE=live`; a set broker URL must have one of the schemes `mqtt`, `tcp`, `mqtts`, `ssl`, `tls`, `ws`, `wss`, a host and no user information, each failure reported with a fixed message that neither wraps the `url.Parse` error nor quotes the URL; the client ID must be 1–23 characters of `[0-9A-Za-z_-]`. → `internal/config/config.go`
+- **REQ-CF-17** `MQTT_TOPIC_PREFIX` (default `ecoflow-stream`) and `HA_DISCOVERY_PREFIX` (default `homeassistant`) are read in every mode and must be non-empty, without `+`, `#`, NUL or a leading or trailing `/`; `HA_OBJECT_ID_PREFIX` (default `ecoflow_stream`) must match `^[a-z0-9_]+$`. → `internal/config/config.go`
+- **REQ-CF-18** Neither the MQTT password nor the broker host is ever printed: `LogValue`, `String` and `GoString` show the password as `REDACTED` when set and the broker URL with its host replaced by `REDACTED`, and no validation error quotes either. → `internal/config/config.go`
 
 ## MB — Modbus client
 
