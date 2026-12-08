@@ -120,9 +120,23 @@ state. It is immutable once published and safe to read from any goroutine.
 | `Reading` | The typed core built from `Rows`. |
 | `Tiers` | Always three, identity, fast, slow: interval (0 for identity), last complete pass, last pass duration, and counts of passes, partial passes, exceptions and overruns. |
 | `IdentityRead` | True once every identity block has read successfully at least once since process start; a reconnect does not reset it. |
+| `DeviceID` | The first 12 lower-case hex characters of `sha256` of the serial number, `""` until the identity block has read or when the serial reads empty; carried over across reconnects. |
 | `Link` | State (`connecting`, `connected` or `backoff`), since when, the next retry (backoff only), and counters since process start: connections (`Link.Reconnects()` is connections − 1, and 0 before any), dial failures, successful reads, exceptions, timeouts, transport errors, slow reads, the slowest read (block, duration, request start time), and the last error with its time. |
 | `Minutes` | 60 buckets of slow reads and failures by UTC minute past the hour of the request start; see [`03-polling.md`](03-polling.md#minute-buckets). |
 | `Oddities` | The recent oddities, oldest first seen first. |
+
+### Device ID
+
+`Table.Update` computes the device ID when it stores a `serial_number`
+field: from the decoded text (`Value.Text`, already trimmed of trailing NUL
+and space, not the sanitised `String()`), before the value is masked. The
+masking rule is unchanged: the raw row still holds `ES22XXXXXXXXXXXX`, and
+the device ID is the only other form of the serial that leaves the poller.
+A serial that reads empty gives no ID.
+
+The hash is unkeyed, so the ID is not a secret: anyone who knows the serial's
+prefix could brute-force the rest from it. That is accepted for a private
+broker. MQTT publishing uses the ID in topics, unique IDs and log lines.
 
 ### Ready and Stale
 

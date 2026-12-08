@@ -1,7 +1,8 @@
 // Package telemetry turns decoded block reads into the views the rest of the
 // daemon consumes: the raw table of every polled register ([Table], [Raw]),
 // the typed core built from it ([Reading], [Build]) and the snapshot the
-// poller publishes.
+// poller publishes. The table also derives the device ID ([DeviceID]) from
+// the serial number, the only identifier other packages use.
 //
 // The package is pure: it does no I/O, starts no goroutines and imports no
 // internal package but stream. The poller owns the only live Table and

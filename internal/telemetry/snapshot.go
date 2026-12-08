@@ -119,7 +119,11 @@ type Snapshot struct {
 	// IdentityRead is true once every identity block has read successfully
 	// at least once since process start; a reconnect does not reset it.
 	IdentityRead bool
-	Link         Link
+	// DeviceID is the first 12 hex characters of sha256 of the serial
+	// number, "" until it has been read or when it reads empty. It is the
+	// only form of the serial a snapshot carries besides the masked raw row.
+	DeviceID string
+	Link     Link
 	// Minutes is indexed by the UTC minute past the hour of the request
 	// start.
 	Minutes  [60]MinuteBucket
