@@ -20,6 +20,7 @@ this file in the same change as the behaviour.
 | `HS` | HTTP status surface: routes, status page, probes and headers |
 | `LC` | `serve` lifecycle: live guard, startup order and teardown |
 | `DP` | Deployment: container image, build context and image publishing |
+| `MQ` | MQTT: the broker client, the publisher service, the publish loop and its status |
 | `HA` | Home Assistant payloads: entities, topics, discovery, state and availability |
 
 ## SC — Scaffolding
@@ -179,6 +180,17 @@ this file in the same change as the behaviour.
 - **REQ-DP-05** The release `image` job runs after release-please only when it created a release (or on a `tag` dispatch) and is the only job granted `packages: write` (alongside `contents: read`); it checks out `refs/tags/<tag>`, builds `linux/amd64` and `linux/arm64` without QEMU with `VERSION=<tag>` and the `org.opencontainers.image.source` label, pushes `ghcr.io/gsdevme/ecoflow-stream-manager:<tag>`, and pushes `:latest` if and only if the GitHub API reports that tag as the newest release, failing if it cannot tell. → `.github/workflows/release.yml`
 - **REQ-DP-06** A manual dispatch with the `tag` input rebuilds and pushes the image for that existing tag, after checking the whole value is exactly `vX.Y.Z`; it moves `latest` only under the newest-release rule (REQ-DP-05), and a release created by the same run takes precedence. → `.github/workflows/release.yml`
 - **REQ-DP-07** Deployment manifests are not carried in this repository and no tracked file names the device address; the intended deployment shape is documented with placeholders only. → `docs/specs/06-container.md`
+
+## MQ — MQTT
+
+- **REQ-MQ-06** `Publisher` is the only seam between the service and a transport; `Discard` logs each message at Debug and drops it; `Recording` keeps every message in order with a copy of its payload. → `internal/publisher/publisher.go`
+- **REQ-MQ-07** The service serialises every publishing method with a one-slot channel semaphore acquired under the caller's context, so no call blocks past its context behind another. → `internal/publisher/service.go`
+- **REQ-MQ-08** The republish pass publishes, in order, every discovery config, bridge `online`, device availability and the state document for the current snapshot, retained; it checks its context before each step and stops when the context has ended; a failing publish is logged at Warn and does not stop the rest. → `internal/publisher/service.go`
+- **REQ-MQ-09** The loop ticks once per `POLL_FAST_INTERVAL`; a tick does nothing while the broker is disconnected; otherwise it republishes discovery when the firmware differs from the one discovery was last published with, publishes device availability only on a change and the state document only when its bytes differ from the last successfully published document, and retries a failed publish on the next tick. → `internal/publisher/service.go`
+- **REQ-MQ-10** Nothing is published until the snapshot carries a device ID; an identity read with an empty serial keeps MQTT off for the run with a Warn log; the first ID is kept for the process, and a different later ID is logged at Error once and ignored. → `internal/publisher/service.go`
+- **REQ-MQ-11** Each publish is bounded by a 5 s timeout; only publish errors are counted, they are logged by transition (first failure, recovery), and they never affect `/readyz` or the poller. → `internal/publisher/service.go`
+- **REQ-MQ-12** `Offline` publishes device `offline`, then bridge `offline`. → `internal/publisher/service.go`
+- **REQ-MQ-13** `Status` reports state, broker connection, device ID, last successful publish, failure count and last error. → `internal/publisher/service.go`
 
 ## HA — Home Assistant payloads
 

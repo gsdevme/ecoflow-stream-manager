@@ -330,3 +330,90 @@ All plain text, retained, QoS 1. `Config.Availability` and
 decides the device payload by `Snapshot.Ready`, the rule `/readyz` uses (see
 [`05-serve.md`](05-serve.md#endpoints)), so the page, the probe and Home
 Assistant agree on when the readings are current.
+
+## Publishing
+
+`internal/publisher` sends the payloads above. Its `Service` builds every
+message from the current snapshot with `internal/homeassistant` and hands it
+to a `Publisher`, a one-method interface that is the only seam to a
+transport: the service imports no MQTT client. Every message is published
+retained. In mock mode the publisher is `Discard`, which logs each message
+at Debug (`mqtt discard`, with the topic, `retained` and the payload) and
+drops it; tests use `Recording`, which keeps every message in order with its
+own copy of the payload.
+
+**Serialisation.** `Republish`, `Tick` and `Offline` each take a one-slot
+channel semaphore, acquired with a `select` on the caller's context. The
+republish pass runs on the broker client's connection-up goroutine while the
+loop and the teardown run on others; the semaphore keeps their messages from
+interleaving, so discovery always precedes the state it describes. Because
+acquiring it gives up when the context ends, `Offline` never blocks past its
+deadline behind a pass stalled on a dead broker. The semaphore also guards
+what was last published: whether discovery was fully published and with
+which firmware, whether the last bridge `online` succeeded, the last device
+availability, the last state bytes, the consecutive-failure count and
+whether a changed device ID was logged.
+
+**Republish pass** (`Republish`). In this order: every discovery config
+(with `sw_version` from the snapshot's firmware), bridge `online`, device
+availability, then the state document, each published regardless of what
+was published before, since the broker may have lost what it retained. The
+pass checks its context before every message and returns at once when the
+context has ended, so a pass cancelled by shutdown never publishes `online`
+after `offline`. A failed publish is logged and the rest still go; what
+succeeded is remembered and what failed is forgotten, so the next tick
+publishes it again.
+
+**Tick** (`Tick`). Does nothing, and counts nothing, while the broker is
+disconnected; the next connection-up pass catches up. Otherwise, in the same
+order, it publishes only what changed:
+
+- every discovery config again when it was never fully published or the
+  snapshot's firmware differs from the one it was published with, so a
+  firmware update reaches the device block's `sw_version`;
+- bridge `online` when its last attempt failed or none was made, so a failed
+  `online` in a pass that left the connection up does not keep every entity
+  unavailable until the next reconnect;
+- device availability when it is unknown or differs from the last published
+  value, so the device topic changes only on a transition;
+- the state document when its bytes differ from the last successfully
+  published document.
+
+A failed publish, in a pass or a tick, forgets the remembered value, since
+the broker may no longer hold it, so the next tick publishes it again even
+when nothing changed.
+
+**Loop** (`Run`). A ticker at `POLL_FAST_INTERVAL` calls `Tick` until its
+context ends, so the state document is published at most once per fast
+interval.
+
+**Timeouts and failures.** Each publish is bounded by 5 s on top of the
+caller's context. A publish that fails while the caller's context has ended
+is a cancellation: it is neither counted nor logged. Any other failure,
+including the 5 s timeout, is counted and recorded as the last error and its
+time; failures are logged by transition: the first since the last success
+at Warn (`mqtt publish failed`, with the topic and the error), then nothing
+until a publish succeeds (`mqtt publish recovered` at Info, with the number
+of consecutive failures). Publish failures never affect `/readyz` or the
+poller.
+
+**Offline** (`Offline`). Takes the semaphore, or returns the context's error
+if it cannot before the context ends; publishes device `offline`, then
+bridge `offline`; forgets the remembered device availability and any owed
+bridge `online`; and returns the joined publish errors. Teardown stops the
+loop and any republish pass before calling it.
+
+**Waiting for the device ID.** Nothing is published until the snapshot
+carries a device ID. `AwaitDeviceID` checks at once and then every interval
+(the fast interval in `serve`): it returns the ID once it is non-empty,
+`ErrNoSerial` once the identity has been read with an empty serial number,
+or the context's error. The ID is fixed for the process: when a later
+snapshot carries a different one, the service logs
+`device id changed; restart to rediscover` at Error once and keeps
+publishing under the first.
+
+**Status** (`Status`). The mode (`mock` or `broker`), whether the broker is
+connected (always in mock mode), the device ID, the time of the last
+successful publish, the total of failed publishes, and the last error with
+its time. These live under their own mutex, never the semaphore, so the
+status page renders while a publish is stuck.
