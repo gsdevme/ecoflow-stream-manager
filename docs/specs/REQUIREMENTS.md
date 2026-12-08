@@ -19,25 +19,27 @@ this file in the same change as the behaviour.
 | `TM` | Telemetry: raw view, typed core, snapshot, readiness and oddities |
 | `HS` | HTTP status surface: routes, status page, probes and headers |
 | `LC` | `serve` lifecycle: live guard, startup order and teardown |
+| `DP` | Deployment: container image, build context and image publishing |
 
 ## SC — Scaffolding
 
 - **REQ-SC-01** The module is `github.com/gsdevme/ecoflow-stream-manager` at `go 1.27.0` with no `toolchain` line, and its only direct dependencies are `github.com/spf13/cobra` and `github.com/joho/godotenv`. → `go.mod`
-- **REQ-SC-02** `make build` compiles `./cmd` to `bin/ecoflow-stream-manager`. → `Makefile`
+- **REQ-SC-02** `make build` compiles `./cmd` to `bin/ecoflow-stream-manager`, stamping `VERSION` into `buildinfo.Version` with a quoted `-ldflags -X`; `VERSION` is taken from the make command line only (`make build VERSION=v0.2.0`), an environment `VERSION` is ignored, and the default is `dev`. → `Makefile`
 - **REQ-SC-03** `make vet` runs `go vet ./...`. → `Makefile`
 - **REQ-SC-04** `make test` runs the tests of every package except `./e2e/...`. → `Makefile`
 - **REQ-SC-05** `make test-e2e` runs `go test ./e2e/...`. → `Makefile`
 - **REQ-SC-06** `make lint` runs `bin/golangci-lint`, installing the pinned v2 release into `./bin` on first use. → `Makefile`
 - **REQ-SC-07** `make fmt-check` fails, listing the files, if `gofmt -l .` prints anything. → `Makefile`
 - **REQ-SC-08** golangci-lint uses config version 2, Go 1.27, the `standard` linter set and the gofmt formatter. → `.golangci.yml`
-- **REQ-SC-09** CI runs on every pull request to `master`, cancels a superseded run on the same ref, grants only `contents: read`, and calls the reusable checks workflow. → `.github/workflows/ci.yml`
+- **REQ-SC-09** CI runs on every pull request to `master`, cancels a superseded run on the same ref, grants only `contents: read`, calls the reusable checks workflow and builds the image without pushing it (see DP). → `.github/workflows/ci.yml`
 - **REQ-SC-10** The reusable checks workflow has top-level `permissions: {}`, sets `MODE=mock` in every job, takes the Go version from `go.mod`, pins every action to a full commit SHA, checks out without persisted credentials, caps every job at 10 minutes, and runs a `fmt-check vet lint` job and separate `test`, `test-e2e` and `build` jobs. → `.github/workflows/checks.yml`
 - **REQ-SC-11** `main` loads `.env` with godotenv (a missing file is not an error), cancels its context on SIGINT or SIGTERM, calls `cmd.Run`, and on error prints `error: <message>` to stderr and exits 1. → `cmd/main.go`
 - **REQ-SC-12** A malformed `.env` is reported as `.env: parse failed (contents withheld)`, never with the file's contents. → `cmd/main.go`
 - **REQ-SC-13** Nothing below `main` reads the process arguments, environment, standard streams or `.env`: `Run` and `RunWith` take args, a getenv function and stdout/stderr writers, and `Hooks` lets tests replace the mock device's words and options (`MockWords`, `MockOptions`, `OnMock`, mock mode only) and learn `serve`'s bound HTTP address (`OnServe`, fired in both modes). → `internal/cmd/root.go`
-- **REQ-SC-14** Run bare, the root command prints its help listing `capture` and `serve`; an unknown positional argument is an error; cobra prints no usage or error itself. → `internal/cmd/root.go`
-- **REQ-SC-15** Every push to `master` re-runs the reusable checks workflow and, only if it passes, runs release-please (pinned by commit SHA, `contents: write` and `pull-requests: write` on that job alone) to maintain the Release PR and cut the tag and GitHub Release; runs on the same ref queue and are never cancelled, and nothing is built or published. → `.github/workflows/release.yml`
+- **REQ-SC-14** Run bare, the root command prints its help listing `capture` and `serve`; `--version` (or `-v`) prints `ecoflow-stream-manager version <version>`; an unknown positional argument is an error; cobra prints no usage or error itself. → `internal/cmd/root.go`
+- **REQ-SC-15** Every push to `master` re-runs the reusable checks workflow and, only if it passes, runs release-please (pinned by commit SHA, `contents: write` and `pull-requests: write` on that job alone) to maintain the Release PR and cut the tag and GitHub Release; runs on the same ref queue and are never cancelled, and only the `image` job (see DP) builds or publishes anything. → `.github/workflows/release.yml`
 - **REQ-SC-16** release-please uses the `go` release type for the repository root, makes `0.1.0` the first release, bumps the minor version for breaking changes while below `1.0.0`, and titles its Release PR `build: release <version>`. → `release-please-config.json`
+- **REQ-SC-17** `buildinfo.Version` is `dev` unless the linker sets it with `-X github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo.Version=<v>`, and an empty stamp also reads `dev`; `make build` and the `Dockerfile` set it from `VERSION`. → `internal/buildinfo/buildinfo.go`
 
 ## CF — Configuration
 
@@ -112,6 +114,7 @@ this file in the same change as the behaviour.
 - **REQ-CP-21** Each `Option` injects a test condition: `WithDelay`, `WithDropAfter`, `WithFailAddress` and `WithMaxConnections`; `Connections` counts accepted connections; and `FromFixture` serves a fixture's `WordMap`, so a fixture round-trips. → `internal/mockdevice/server.go`
 - **REQ-CP-22** `Synthetic` returns the words of a made-up installation: one standalone AC 5000, master, with one pack of 5,024 Wh and no PV, made-up serials, every other readable register zero and every pack 2 and pack 3 register zero or empty. → `internal/mockdevice/synthetic.go`
 - **REQ-CP-23** The mock device has runtime controls, all under its mutex: `SetWords` merges new words, `SetDelay` changes the response delay, `DropNext` closes the connection that sends the next request, and `SetRefuse` closes every newly accepted connection at once. → `internal/mockdevice/server.go`
+- **REQ-CP-24** `capture` logs `capture starting` with the redacted config, the version, the pace and whether connections are probed. → `internal/cmd/capture.go`
 
 ## PL — Polling
 
@@ -146,7 +149,7 @@ this file in the same change as the behaviour.
 ## HS — HTTP status surface
 
 - **REQ-HS-01** `NewServer(log, src, opts)` returns one `http.Handler` serving the route table, reading one snapshot per request from a `SnapshotSource`. → `internal/server/server.go`
-- **REQ-HS-02** `GET /` renders the status page with `html/template`, no JavaScript and a meta refresh at the fast interval: readiness, mode, uptime, link, tiers, minute buckets, typed core, oddities and the raw table, with `—` for a value never read; each typed row shows its source register's age and stale mark, and a `link down since …; values are last-good` banner tops the typed section while the link is not connected. → `internal/server/page.go`
+- **REQ-HS-02** `GET /` renders the status page with `html/template`, no JavaScript and a meta refresh at the fast interval: readiness, mode, version (`—` when empty), uptime, link, tiers, minute buckets, typed core, oddities and the raw table, with `—` for a value never read; each typed row shows its source register's age and stale mark, and a `link down since …; values are last-good` banner tops the typed section while the link is not connected. → `internal/server/page.go`
 - **REQ-HS-03** `GET /healthz` answers 200 `ok`. → `internal/server/handlers.go`
 - **REQ-HS-04** `GET /readyz` answers 200 `ready`, or 503 `not ready: <reason>`, as `text/plain; charset=utf-8`. → `internal/server/handlers.go`
 - **REQ-HS-05** Every response, 404 and 405 included, sets `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. → `internal/server/middleware.go`
@@ -157,7 +160,17 @@ this file in the same change as the behaviour.
 ## LC — `serve` lifecycle
 
 - **REQ-LC-01** `serve` polls the real device only when `MODE=live` and `--live` are both given; either alone is refused before any listener is bound or any connection dialled. → `internal/cmd/serve.go`
-- **REQ-LC-02** `serve` loads config, applies the guard, logs the redacted config, starts the mock in mock mode, builds the poller, binds `HTTP_ADDR` synchronously (a bind error exits 1 before any dial), calls `OnServe` with the bound address, then starts the poller; a failed first dial is not fatal. → `internal/cmd/serve.go`
+- **REQ-LC-02** `serve` loads config, applies the guard, logs the redacted config and the version, starts the mock in mock mode, builds the poller, binds `HTTP_ADDR` synchronously (a bind error exits 1 before any dial), calls `OnServe` with the bound address, then starts the poller; a failed first dial is not fatal. → `internal/cmd/serve.go`
 - **REQ-LC-03** Once serving, every exit takes one teardown path (exits before serving close only what was started): the poller is stopped and awaited, HTTP is shut down within 5 s, and the mock is closed; a signal exits 0. → `internal/cmd/serve.go`
 - **REQ-LC-04** The dial adapter returns a literal nil `Conn` on error, never a typed-nil client. → `internal/cmd/serve.go`
 - **REQ-LC-05** The device address is never logged, rendered or put in an error; the HTTP listen address may be logged. → `internal/cmd/serve.go`
+
+## DP — Deployment
+
+- **REQ-DP-01** The image is two-stage, `golang:1.27` to `gcr.io/distroless/static:nonroot`, both pinned by multi-platform index digest with no `# syntax=` line: the build stage runs on `$BUILDPLATFORM` and cross-compiles a static `CGO_ENABLED=0`, `-trimpath`, `-s -w` binary for `$TARGETOS`/`$TARGETARCH`, stamped from the `VERSION` build argument (default `dev`); no `MODE` set (so `mock`), `EXPOSE 8080`, `USER 65532:65532`, `ENTRYPOINT ["/ecoflow-stream-manager"]`, `CMD ["serve"]`. → `Dockerfile`
+- **REQ-DP-02** The build context is an allowlist holding only `go.mod`, `go.sum`, `cmd/` and `internal/`, with `.env` and `.env.*` excluded everywhere; `.env` never enters the context, a cache or an image. → `.dockerignore`
+- **REQ-DP-03** `make image` builds the image for the local platform, tagged `ecoflow-stream-manager:$(VERSION)` (default `dev`), and never pushes. → `Makefile`
+- **REQ-DP-04** The pull-request `image` job builds the image with Buildx for `linux/amd64` and `linux/arm64` without QEMU, `push: false`, reading but never writing the GHA layer cache, with `contents: read` only and its actions pinned by commit SHA. → `.github/workflows/ci.yml`
+- **REQ-DP-05** The release `image` job runs after release-please only when it created a release (or on a `tag` dispatch) and is the only job granted `packages: write` (alongside `contents: read`); it checks out `refs/tags/<tag>`, builds `linux/amd64` and `linux/arm64` without QEMU with `VERSION=<tag>` and the `org.opencontainers.image.source` label, pushes `ghcr.io/gsdevme/ecoflow-stream-manager:<tag>`, and pushes `:latest` if and only if the GitHub API reports that tag as the newest release, failing if it cannot tell. → `.github/workflows/release.yml`
+- **REQ-DP-06** A manual dispatch with the `tag` input rebuilds and pushes the image for that existing tag, after checking the whole value is exactly `vX.Y.Z`; it moves `latest` only under the newest-release rule (REQ-DP-05), and a release created by the same run takes precedence. → `.github/workflows/release.yml`
+- **REQ-DP-07** Deployment manifests are not carried in this repository and no tracked file names the device address; the intended deployment shape is documented with placeholders only. → `docs/specs/06-container.md`

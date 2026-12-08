@@ -6,7 +6,9 @@
 STREAM system to MQTT with Home Assistant autodiscovery. Today it reads the
 device only: `capture` confirms the register map, and a read-only `serve`
 polls the device, builds typed telemetry and serves a status page and health
-endpoints; MQTT and control are not built yet (`docs/specs/00-overview.md`).
+endpoints; a container image of `serve` is published to GHCR on each release
+(`docs/specs/06-container.md`). MQTT and control are not built yet
+(`docs/specs/00-overview.md`).
 Supported device: the Stream AC 5000, over local Modbus TCP, never the cloud.
 The reference implementation for structure and conventions is
 `../solis-inverter-manager` (`gsdevme/solis-inverter-manager`); copy nothing
@@ -44,6 +46,7 @@ make test
 make test-e2e
 make lint
 make fmt-check  # fails and lists files if gofmt -l . prints anything
+make image      # local container image, tagged ecoflow-stream-manager:$(VERSION)
 ```
 
 ## Run modes
@@ -68,6 +71,10 @@ same command (either one alone is refused); only the owner runs it.
 - Never log credentials.
 - Do not read or commit `.env`. `.claude/settings.json` also denies reading
   `.env` and `.env.*`, except `.env.dist`, which lists the variables.
+- `.dockerignore` is an allowlist that keeps the Docker build context to
+  `go.mod`, `go.sum`, `cmd/` and `internal/` and excludes `.env` and `.env.*`
+  everywhere; never weaken it, and never pass `.env` to `docker build` or
+  `docker run`.
 - Any write to the real device is run by the owner, never by an agent: prepare
   the command or script, then hand the owner a line to run with the `!` prefix
   in the Claude Code prompt.
