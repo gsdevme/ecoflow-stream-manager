@@ -9,8 +9,8 @@ This page says what exists today and what does not. Requirement IDs live in
 
 ## What exists
 
-- **Project skeleton.** Go 1.27 module with two dependencies (`cobra` for the
-  command tree, `godotenv` to load `.env`). `make build`, `vet`, `test`,
+- **Project skeleton.** Go 1.27 module with three dependencies (`cobra` for
+  the command tree, `godotenv` to load `.env`, `paho.golang` for MQTT). `make build`, `vet`, `test`,
   `test-e2e`, `lint` and `fmt-check`, and a CI workflow that runs all of them
   on every pull request to `master` and again on every push to `master`, in
   mock mode; on every pull request CI also builds the container image,

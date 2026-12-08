@@ -417,3 +417,63 @@ connected (always in mock mode), the device ID, the time of the last
 successful publish, the total of failed publishes, and the last error with
 its time. These live under their own mutex, never the semaphore, so the
 status page renders while a publish is stuck.
+
+## Broker client
+
+`internal/mqtt` is the `Publisher` that reaches a real broker: MQTT 5
+through `autopaho` (`github.com/eclipse/paho.golang`), the only dependency
+the bridge adds. It knows nothing of Home Assistant and imports only
+`autopaho`, `paho` and the standard library. `New` parses and validates the
+options with no I/O; `Connect` starts the connection.
+
+**Session.** Keepalive 20 s, clean start, session expiry 0, so the broker
+keeps no session state. The Last Will is `offline`, QoS 1, retained, on the
+bridge availability topic, with no Will delay: when the connection drops
+without a DISCONNECT the broker publishes it at once, so even a short blip
+shows every entity unavailable until the reconnect's republish pass
+publishes `online` again. (With session expiry 0 a Will delay would have no
+effect anyway, since the broker sends the Will when the session ends.)
+
+**The connection manager outlives `serve`'s context.** `autopaho` derives
+its internal context from the one `NewConnection` is given, and cancelling
+it sends a normal DISCONNECT (reason code 0), which tells the broker to
+discard the Will. So `Connect` passes `context.WithoutCancel` of its context:
+a signal cannot disconnect cleanly before teardown publishes `offline`, and
+only `Disconnect` ends the manager. `Connect` does not wait for the broker:
+a broker that is down is retried by `autopaho` in the background, forever,
+since `OnConnectionDown` always returns true, and the daemon keeps polling
+and serving. `Connected` reports the connection as the up and down callbacks
+last set it.
+
+**Connection-up hooks.** On every connection and reconnection
+`OnConnectionUp` starts the hook (the service's republish pass) in a
+goroutine, tracked by a wait group, under a hook context, and only while the
+client is not closing. `StopHooks(ctx)` marks the client closing, cancels
+the hook context and waits for running hooks, bounded by `ctx`; it is
+idempotent. `Disconnect` calls it before ending the manager with a normal
+DISCONNECT, so no pass can publish `online` after teardown's `offline`.
+
+**Publishing.** Every publish is QoS 1 and waits for the broker's
+acknowledgement or the end of its context. The client subscribes to
+nothing and sets no inbound message handler.
+
+**Broker URL.** A URL with no port gets its scheme's default: 1883 for
+`mqtt` and `tcp`, 8883 for `mqtts`, `ssl` and `tls`, 80 for `ws`, 443 for
+`wss`. A URL that does not parse is refused with `mqtt: invalid broker URL`,
+which neither wraps the parse error nor quotes the URL.
+
+**Scrubbing.** Every error the client returns or logs has its network
+addresses removed: a `*net.DNSError` is reduced to `lookup REDACTED:` and a
+fixed reason (dropping the resolver's address), a `*net.OpError` to its
+operation and cause (dropping the local and remote addresses, such as the
+broker's resolved IP), then the broker's `host:port` and bare host are
+replaced with `REDACTED`. The original error stays in the chain for
+`errors.Is` and `errors.As`. The password is never logged.
+
+**Logs.**
+
+| Message | Level | When |
+|---|---|---|
+| `mqtt connected` | Info | the connection comes up |
+| `mqtt connection lost` | Warn | an established connection drops |
+| `mqtt connection attempt failed` (`err`) | Warn, then Debug | Warn on the first failed attempt of an outage and every 5 minutes after; Debug for the attempts between |

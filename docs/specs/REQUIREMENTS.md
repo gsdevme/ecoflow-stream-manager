@@ -25,7 +25,7 @@ this file in the same change as the behaviour.
 
 ## SC — Scaffolding
 
-- **REQ-SC-01** The module is `github.com/gsdevme/ecoflow-stream-manager` at `go 1.27.0` with no `toolchain` line, and its only direct dependencies are `github.com/spf13/cobra` and `github.com/joho/godotenv`. → `go.mod`
+- **REQ-SC-01** The module is `github.com/gsdevme/ecoflow-stream-manager` at `go 1.27.0` with no `toolchain` line, and its only direct dependencies are `github.com/spf13/cobra`, `github.com/joho/godotenv` and `github.com/eclipse/paho.golang` (MQTT 5 with automatic reconnect for the Home Assistant bridge; the standard library has no MQTT client). → `go.mod`
 - **REQ-SC-02** `make build` compiles `./cmd` to `bin/ecoflow-stream-manager`, stamping `VERSION` into `buildinfo.Version` with a quoted `-ldflags -X`; `VERSION` is taken from the make command line only (`make build VERSION=v0.2.0`), an environment `VERSION` is ignored, and the default is `dev`. → `Makefile`
 - **REQ-SC-03** `make vet` runs `go vet ./...`. → `Makefile`
 - **REQ-SC-04** `make test` runs the tests of every package except `./e2e/...`. → `Makefile`
@@ -183,6 +183,11 @@ this file in the same change as the behaviour.
 
 ## MQ — MQTT
 
+- **REQ-MQ-01** The broker client uses `autopaho` (MQTT 5) with a 20 s keepalive, clean start, session expiry 0 and a Last Will of `offline`, QoS 1, retained, on the bridge availability topic, with no Will delay. → `internal/mqtt/client.go`
+- **REQ-MQ-02** `Connect` starts the connection manager under `context.WithoutCancel` of its context and returns without waiting for the broker; only `Disconnect` ends the manager; `autopaho` reconnects by itself, `OnConnectionDown` always returns true, and `Connected` reports the connection from the up and down callbacks. → `internal/mqtt/client.go`
+- **REQ-MQ-03** `OnConnectionUp` runs the hook in a tracked goroutine under a cancellable hook context, only while the client is not closing; `StopHooks` stops new hooks, cancels and drains running ones within its context, and `Disconnect` calls it before ending the manager with a normal DISCONNECT. → `internal/mqtt/client.go`
+- **REQ-MQ-04** The client publishes at QoS 1 and subscribes to nothing. → `internal/mqtt/client.go`
+- **REQ-MQ-05** Errors the client returns or logs never contain the broker's host or `host:port`; both are replaced with `REDACTED`. → `internal/mqtt/client.go`
 - **REQ-MQ-06** `Publisher` is the only seam between the service and a transport; `Discard` logs each message at Debug and drops it; `Recording` keeps every message in order with a copy of its payload. → `internal/publisher/publisher.go`
 - **REQ-MQ-07** The service serialises every publishing method with a one-slot channel semaphore acquired under the caller's context, so no call blocks past its context behind another. → `internal/publisher/service.go`
 - **REQ-MQ-08** The republish pass publishes, in order, every discovery config, bridge `online`, device availability and the state document for the current snapshot, retained; it checks its context before each step and stops when the context has ended; a failing publish is logged at Warn and does not stop the rest. → `internal/publisher/service.go`
