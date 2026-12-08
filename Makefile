@@ -23,7 +23,7 @@ LDFLAGS := -X '$(MODULE)/internal/buildinfo.Version=$(VERSION)'
 GOLANGCI_LINT_VERSION := v2.13.2
 GOLANGCI_LINT         := $(BIN_DIR)/golangci-lint
 
-.PHONY: build vet test test-e2e lint fmt-check image
+.PHONY: build vet test test-e2e test-mqtt lint fmt-check image
 
 ## build: compile the binary into ./bin, stamped with VERSION (default dev)
 build:
@@ -40,6 +40,21 @@ test:
 ## test-e2e: run the end-to-end suite
 test-e2e:
 	go test ./e2e/...
+
+## test-mqtt: run the real-broker tests in internal/mqtt (the Will, reconnects,
+## retained delivery). Needs MQTT_TEST_BROKER_URL pointing at a throwaway
+## broker on loopback, such as mqtt://127.0.0.1:1883; the tests refuse any
+## other host. make test skips them, so it needs no broker, unless
+## MQTT_TEST_BROKER_URL is exported, in which case it runs them too.
+# -count=1 bypasses the test cache, which cannot see the broker: a cached pass
+# would report success without talking to it. -v lists each TestBroker test,
+# so a run that skipped them all is visible rather than a bare ok.
+test-mqtt:
+	@if [ -z "$$MQTT_TEST_BROKER_URL" ]; then \
+	  echo "set MQTT_TEST_BROKER_URL to a throwaway broker on loopback, such as mqtt://127.0.0.1:1883"; \
+	  exit 1; \
+	fi
+	go test -count=1 -run '^TestBroker' -v ./internal/mqtt/
 
 $(GOLANGCI_LINT):
 	GOBIN=$(CURDIR)/$(BIN_DIR) go install \

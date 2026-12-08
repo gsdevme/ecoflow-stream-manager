@@ -2,12 +2,14 @@
 
 ## What this is
 
-`ecoflow-stream-manager` will be a Go 1.27 daemon that bridges an EcoFlow
+`ecoflow-stream-manager` is a Go 1.27 daemon that bridges an EcoFlow
 STREAM system to MQTT with Home Assistant autodiscovery. Today it reads the
 device only: `capture` confirms the register map, and a read-only `serve`
 polls the device, builds typed telemetry and serves a status page and health
-endpoints; a container image of `serve` is published to GHCR on each release
-(`docs/specs/06-container.md`). MQTT and control are not built yet
+endpoints, and, when `MQTT_BROKER_URL` is set in live mode, also publishes to
+MQTT with Home Assistant discovery (`docs/specs/07-mqtt-home-assistant.md`);
+a container image of `serve` is published to GHCR on each release
+(`docs/specs/06-container.md`). Control is not built yet
 (`docs/specs/00-overview.md`).
 Supported device: the Stream AC 5000, over local Modbus TCP, never the cloud.
 The reference implementation for structure and conventions is
@@ -44,6 +46,7 @@ make build
 make vet
 make test
 make test-e2e
+make test-mqtt  # real-broker tests; needs MQTT_TEST_BROKER_URL on loopback
 make lint
 make fmt-check  # fails and lists files if gofmt -l . prints anything
 make image      # local container image, tagged ecoflow-stream-manager:$(VERSION)
@@ -89,6 +92,9 @@ same command (either one alone is refused); only the owner runs it.
   `--eval` run arbitrary programs. An allowlisted command is not permission to
   break the rules: run nothing with `MODE=live`, and add no Makefile target or
   test that reads `.env` or writes to the device.
+- The real-broker tests run only against a throwaway broker on loopback (they
+  refuse any other host); never point `MQTT_TEST_BROKER_URL` at a real broker,
+  and never put broker credentials in a tracked file.
 - `git commit`, `git push` and `gh pr create|merge` are allowed without a
   prompt when run from the repo root. `go get` and `go install` always prompt
   by design; do not work around the prompt. The one exception is `make lint`,

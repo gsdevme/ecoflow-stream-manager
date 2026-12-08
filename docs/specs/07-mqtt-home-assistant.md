@@ -395,13 +395,17 @@ time; failures are logged by transition: the first since the last success
 at Warn (`mqtt publish failed`, with the topic and the error), then nothing
 until a publish succeeds (`mqtt publish recovered` at Info, with the number
 of consecutive failures). Publish failures never affect `/readyz` or the
-poller.
+poller. A payload that cannot be built is logged at Error
+(`mqtt build failed`), is not counted, and skips that step.
 
 **Offline** (`Offline`). Takes the semaphore, or returns the context's error
 if it cannot before the context ends; publishes device `offline`, then
 bridge `offline`; forgets the remembered device availability and any owed
-bridge `online`; and returns the joined publish errors. Teardown stops the
-loop and any republish pass before calling it.
+bridge `online`; and returns the joined publish errors. Clearing the owed
+`online` keeps a later tick from retrying it, but forgetting the device
+availability would let a later tick publish it again: what keeps `online`
+from following `offline` is that teardown stops the loop and cancels any
+republish pass before calling `Offline`.
 
 **Waiting for the device ID.** Nothing is published until the snapshot
 carries a device ID. `AwaitDeviceID` checks at once and then every interval
@@ -460,7 +464,7 @@ only `Disconnect` ends the manager. `Connect` does not wait for the broker:
 a broker that is down is retried by `autopaho` in the background, forever,
 since `OnConnectionDown` always returns true, and the daemon keeps polling
 and serving. `Connected` reports the connection as the up and down callbacks
-last set it.
+last set it, and false once `Disconnect` has told the manager to stop.
 
 **Connection-up hooks.** On every connection and reconnection
 `OnConnectionUp` starts the hook (the service's republish pass) in a
@@ -468,7 +472,9 @@ goroutine, tracked by a wait group, under a hook context, and only while the
 client is not closing. `StopHooks(ctx)` marks the client closing, cancels
 the hook context and waits for running hooks, bounded by `ctx`; it is
 idempotent. `Disconnect` calls it before ending the manager with a normal
-DISCONNECT, so no pass can publish `online` after teardown's `offline`.
+DISCONNECT, so no pass can publish `online` after teardown's `offline`,
+then sets `Connected` false, since `autopaho` does not call
+`OnConnectionDown` when it is told to stop.
 
 **Publishing.** Every publish is QoS 1 and waits for the broker's
 acknowledgement or the end of its context. The client subscribes to
@@ -477,15 +483,34 @@ nothing and sets no inbound message handler.
 **Broker URL.** A URL with no port gets its scheme's default: 1883 for
 `mqtt` and `tcp`, 8883 for `mqtts`, `ssl` and `tls`, 80 for `ws`, 443 for
 `wss`. A URL that does not parse is refused with `mqtt: invalid broker URL`,
-which neither wraps the parse error nor quotes the URL.
+and one that carries credentials (`user:password@`) with
+`mqtt: broker URL must not contain credentials`; neither error wraps the
+parse error or quotes the URL. The configuration refuses such URLs first,
+but the client does not rely on it, since `autopaho` prints the URL in its
+connect errors. `mqtts` and `wss` verify the broker's certificate against
+the system roots only: there is no option for a custom CA yet, so a broker
+with a self-signed or private-CA certificate needs `mqtt` or `ws`.
 
 **Scrubbing.** Every error the client returns or logs has its network
-addresses removed: a `*net.DNSError` is reduced to `lookup REDACTED:` and a
-fixed reason (dropping the resolver's address), a `*net.OpError` to its
-operation and cause (dropping the local and remote addresses, such as the
-broker's resolved IP), then the broker's `host:port` and bare host are
-replaced with `REDACTED`. The original error stays in the chain for
-`errors.Is` and `errors.As`. The password is never logged.
+addresses and certificate names removed, in this order: the broker URL as
+`autopaho` prints it, which can carry a path or query, becomes
+`<scheme>://REDACTED`; a `*net.DNSError` is reduced to `lookup REDACTED:`
+and a fixed reason (dropping the resolver's address); a `*net.OpError` to
+its operation and cause (dropping the local and remote addresses, such as
+the broker's resolved IP); a certificate verification failure to a fixed
+reason (a `*tls.CertificateVerificationError` becomes
+`tls: failed to verify certificate:` followed by
+`x509: certificate not valid for REDACTED` for an `x509.HostnameError`,
+`x509: certificate signed by unknown authority` for an
+`x509.UnknownAuthorityError`,
+`x509: certificate has expired or is not yet valid` or
+`x509: certificate invalid` for an `x509.CertificateInvalidError`,
+and `certificate verification failed` otherwise; the same x509 errors
+outside one get the same reasons), dropping the names the certificate is
+valid for, the host it was checked against and any candidate CA's name;
+then the broker's `host:port` and bare host are replaced with `REDACTED`.
+The original error stays in the chain for `errors.Is` and `errors.As`. The
+password is never logged.
 
 **Logs.**
 
@@ -548,7 +573,8 @@ serve context has usually ended:
 1. Cancel the MQTT goroutine and wait for it: the loop stops, and an
    `AwaitDeviceID` still waiting returns.
 2. If a client was built, `StopHooks`: no new connection-up hook starts, and
-   a running republish pass is cancelled and drained.
+   a running republish pass is cancelled and waited for, within the step's
+   5 s.
 3. If a service was built, `Offline`: device `offline`, then bridge
    `offline`. A failure logs `mqtt offline failed` at Warn.
 4. If a client was built, `Disconnect`: a normal DISCONNECT, so the broker
@@ -558,9 +584,12 @@ serve context has usually ended:
    mock device.
 
 This order is what keeps `online` from being the last retained availability
-message: the loop has stopped, so no tick follows, and every republish pass
-has ended before `Offline` publishes. MQTT failures never change the exit
-status.
+message: the loop has stopped, so no tick follows, and every republish
+pass's context is cancelled before `Offline` runs. A pass that outlives
+`StopHooks`'s bounded wait checks that context before every message, and
+`Offline` cannot take the publish slot while the pass holds it, so the pass
+can make `Offline` time out but cannot publish `online` after it. MQTT
+failures never change the exit status.
 
 **A device unreachable at start-up.** The bridge connects only after the
 first identity read, because the Will's topic contains the device ID. Until
@@ -578,3 +607,50 @@ are. The service publishes into `Discard`, which logs each message at Debug
 sets it. Once the device ID is known, one republish pass runs, standing in
 for the connection-up hook, then the loop; teardown publishes device and
 bridge `offline` into the same publisher, so tests see them.
+
+## Testing against a broker
+
+The unit and end-to-end tests need no broker: `internal/homeassistant` is
+pure, the service is tested against `Recording` and hand-written fakes, and
+the e2e suite runs mock-mode `serve` with `Hooks.MQTTPublisher` set to a
+`Recording`. What only a real broker can show (the Last Will, a reconnect
+and retained delivery) is covered by the `TestBroker…` tests in
+`internal/mqtt/integration_test.go`.
+
+They run only when `MQTT_TEST_BROKER_URL` is set, and fail at once when its
+host is not loopback, so no test can reach a real broker. `make test`
+skips them unless `MQTT_TEST_BROKER_URL` is exported in the shell, in which
+case it runs them too. `make test-mqtt` runs them uncached and refuses to
+start without the variable. Each test uses its own topics under
+`ecoflow-stream-test/<random id>/` and clears what it retained, so runs
+against the same broker are independent. To run them locally against a
+throwaway Mosquitto:
+
+```sh
+docker run --detach --rm --name esm-mosquitto --publish 127.0.0.1:1883:1883 \
+  eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4 \
+  /usr/sbin/mosquitto -c /mosquitto-no-auth.conf
+MQTT_TEST_BROKER_URL=mqtt://127.0.0.1:1883 make test-mqtt
+docker stop esm-mosquitto
+```
+
+The image is pinned by digest; the command passes its bundled
+no-authentication config, `/mosquitto-no-auth.conf`, explicitly, and
+publishes port 1883 on `127.0.0.1` only. In CI the `mqtt` job of
+`.github/workflows/checks.yml` starts the same image the same way, waits
+until an MQTT CONNECT through the published port is answered with an
+accepting CONNACK, runs `make test-mqtt`, and prints the broker's log when
+a step fails.
+
+| Test | Proves |
+|---|---|
+| `TestBrokerRetainedPublishReadBack` | a retained publish is read back by a second client that subscribes afterwards |
+| `TestBrokerWillOnDroppedConnection` | the broker publishes the Will, `offline`, at once when the connection drops without a DISCONNECT |
+| `TestBrokerNoWillAfterDisconnect` | after `Disconnect` the retained `online` stands and no `offline` follows |
+| `TestBrokerConnectContextCancelDoesNotDisconnect` | cancelling the context given to `Connect` neither disconnects nor sends the Will; publishing still works |
+| `TestBrokerHookRunsAgainAfterReconnect` | the connection-up hook runs again after the connection is re-established |
+
+A test cannot restart the broker container, so a dropped connection
+(`ConnectionManager.TerminateConnectionForTest`, which closes the socket
+without a DISCONNECT) stands in for a broker restart: the client takes the
+same reconnect and connection-up path either way.

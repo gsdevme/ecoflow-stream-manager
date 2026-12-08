@@ -34,23 +34,29 @@ func serveEnv(k string) string {
 // stopFunc cancels a running serve and returns what it wrote and returned.
 type stopFunc func() (stdout, stderr string, err error)
 
-// startServe runs "serve" in mock mode in the background and returns the
-// bound HTTP address, the mock device and a stop func. stop cancels serve,
-// waits up to 5 s for RunWith to return and is safe to call more than once;
-// it is also registered as a cleanup.
+// startServe runs "serve" in mock mode with serveEnv and no extra hooks; see
+// startServeWith.
 func startServe(t *testing.T) (httpAddr string, mock *mockdevice.Server, stop stopFunc) {
+	t.Helper()
+	return startServeWith(t, serveEnv, cmd.Hooks{})
+}
+
+// startServeWith runs "serve" in the background with getenv and hooks, whose
+// OnMock and OnServe it sets itself, and returns the bound HTTP address, the
+// mock device and a stop func. stop cancels serve, waits up to 5 s for
+// RunWith to return and is safe to call more than once; it is also
+// registered as a cleanup.
+func startServeWith(t *testing.T, getenv func(string) string, hooks cmd.Hooks) (httpAddr string, mock *mockdevice.Server, stop stopFunc) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	addrC := make(chan string, 1)
 	mockC := make(chan *mockdevice.Server, 1)
-	hooks := cmd.Hooks{
-		OnMock:  func(s *mockdevice.Server) { mockC <- s },
-		OnServe: func(a string) { addrC <- a },
-	}
+	hooks.OnMock = func(s *mockdevice.Server) { mockC <- s }
+	hooks.OnServe = func(a string) { addrC <- a }
 	var stdout, stderr bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
-		done <- cmd.RunWith(ctx, []string{"serve"}, serveEnv, &stdout, &stderr, hooks)
+		done <- cmd.RunWith(ctx, []string{"serve"}, getenv, &stdout, &stderr, hooks)
 	}()
 
 	var (
@@ -135,6 +141,26 @@ func page(t *testing.T, httpAddr string) string {
 	return body
 }
 
+// waitMQTTDeviceID polls the status page every 50 ms until its MQTT section
+// shows the synthetic device's ID, failing the test after 10 s, and returns
+// that page. The MQTT bridge logs the "device id" line before it stores the
+// service the section reads, so once the ID shows, serve's output holds that
+// line; serve's output buffer cannot be read safely while it runs.
+func waitMQTTDeviceID(t *testing.T, httpAddr string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		body := page(t, httpAddr)
+		if strings.Contains(mqttSection(body), "102c5e939dae") {
+			return body
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("page MQTT section did not show the device ID within 10s")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestServeBecomesReadyAndShowsValues(t *testing.T) {
 	httpAddr, _, _ := startServe(t)
 	waitReady(t, httpAddr)
@@ -170,10 +196,13 @@ func TestServeLeaksNoDeviceIdentifiers(t *testing.T) {
 		t.Fatalf("mock port: %v", err)
 	}
 	waitReady(t, httpAddr)
-	body := page(t, httpAddr)
+	body := waitMQTTDeviceID(t, httpAddr)
 	stdout, stderr, err := stop()
 	if err != nil {
 		t.Fatalf("serve: %v", err)
+	}
+	if !strings.Contains(stderr, "device id") {
+		t.Fatal("serve stopped before logging the device id, so the leak check would not cover it")
 	}
 
 	outputs := map[string]string{"stdout": stdout, "stderr": stderr, "page": body}

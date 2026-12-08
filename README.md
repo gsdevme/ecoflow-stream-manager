@@ -1,9 +1,10 @@
 # ecoflow-stream-manager
 
-A Go daemon that will bridge an EcoFlow STREAM system (the Stream AC 5000) to
-MQTT with Home Assistant autodiscovery. Today it reads the device only: a
-`capture` command that confirms the register map, and a `serve` command that
-polls the device and shows the latest reading on a status page. It talks to the device over local
+A Go daemon that bridges an EcoFlow STREAM system (the Stream AC 5000) to
+MQTT with Home Assistant autodiscovery: a `capture` command that confirms the
+register map, and a `serve` command that polls the device, shows the latest
+reading on a status page and publishes it to an MQTT broker. It reads the
+device only and controls nothing yet. It talks to the device over local
 Modbus TCP only, never the EcoFlow cloud.
 
 ## Make targets
@@ -12,8 +13,9 @@ Modbus TCP only, never the EcoFlow cloud.
 |---|---|
 | `make build` | Compile the binary to `bin/ecoflow-stream-manager`, stamped with `VERSION` from the make command line, e.g. `make build VERSION=v0.2.0` (default `dev`) |
 | `make vet` | `go vet ./...` |
-| `make test` | Run every package's tests except the e2e suite |
+| `make test` | Run every package's tests except the e2e suite (and the real-broker MQTT tests too if `MQTT_TEST_BROKER_URL` is exported) |
 | `make test-e2e` | Run the end-to-end suite in `e2e/` |
+| `make test-mqtt` | Run the real-broker MQTT tests; needs `MQTT_TEST_BROKER_URL` on loopback |
 | `make lint` | Run golangci-lint, installing the pinned version into `bin/` on first use |
 | `make fmt-check` | Fail if any Go file needs `gofmt` |
 | `make image` | Build the container image `ecoflow-stream-manager:$(VERSION)` for this machine |
@@ -86,6 +88,29 @@ Polling, telemetry and the HTTP surface are specified in
 [`docs/specs/04-telemetry.md`](docs/specs/04-telemetry.md) and
 [`docs/specs/05-serve.md`](docs/specs/05-serve.md).
 
+## MQTT and Home Assistant
+
+`serve` publishes the reading to an MQTT broker with Home Assistant
+discovery, configured by seven variables (see `.env.dist`):
+`MQTT_BROKER_URL`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID`,
+`MQTT_TOPIC_PREFIX`, `HA_DISCOVERY_PREFIX` and `HA_OBJECT_ID_PREFIX`. It
+connects only with `MODE=live` and `MQTT_BROKER_URL` set; live mode without a
+broker URL leaves MQTT off. Mock mode never connects to a broker: it
+publishes into a discarding publisher, whose messages show in the log with
+`LOG_LEVEL=debug`.
+
+Topics and unique IDs are keyed by a device ID, the first 12 hex characters
+of the `sha256` of the serial number, so the serial never appears on the
+broker. Home Assistant gets one device with 38 entities, 14 of them enabled
+by default; the other 24 are disabled by default (mostly diagnostics);
+enable them in Home Assistant.
+
+The grid port entities measure the unit's own AC connection to the house
+circuit, not the house's meter. Use them as the Energy dashboard's grid
+consumption and return only if nothing else in the house draws from or feeds
+the grid. Topics, entities, payloads and availability are in
+[`docs/specs/07-mqtt-home-assistant.md`](docs/specs/07-mqtt-home-assistant.md).
+
 ## Container image
 
 `serve` is packaged as `ghcr.io/gsdevme/ecoflow-stream-manager` (distroless,
@@ -120,5 +145,8 @@ reference deployment shape are in
 - [`docs/specs/06-container.md`](docs/specs/06-container.md): the container
   image, its defaults, build and publishing, and the reference deployment
   shape.
+- [`docs/specs/07-mqtt-home-assistant.md`](docs/specs/07-mqtt-home-assistant.md):
+  MQTT topics, Home Assistant entities and payloads, availability, the broker
+  client, and testing against a broker.
 - [`docs/specs/REQUIREMENTS.md`](docs/specs/REQUIREMENTS.md): requirement IDs
   with pointers to the code.

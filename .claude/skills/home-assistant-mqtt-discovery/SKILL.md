@@ -19,8 +19,10 @@ Per-entity discovery topic:
 
 - `discovery_prefix` — default `homeassistant`.
 - `component` — `sensor`, `binary_sensor`, `number`, `select`, `switch`, etc.
-- We use `<discovery_prefix>/<component>/<serial>_<key>/config` (object_id
-  only form), where `<serial>` identifies the device.
+- We use `<discovery_prefix>/<component>/<device_id>_<key>/config`
+  (object_id only form), where `<device_id>` is the first 12 lower-case hex
+  characters of `sha256(serial)`. The serial number, full or masked, never
+  appears in a topic, payload, `unique_id` or `identifiers`.
 - Publish **retained, QoS 1** so HA rebuilds entities after a broker restart
   with no producer restart. An empty retained payload on the same topic
   **deletes** the entity.
@@ -31,21 +33,24 @@ Instead of one topic per value, publish **one retained JSON document** per
 device and point every entity at it with a `value_template`:
 
 ```json
-{ "state_topic": "ecoflow-stream/<serial>/state",
+{ "state_topic": "ecoflow-stream/<device_id>/state",
   "value_template": "{{ value_json.battery_soc }}" }
 ```
 
 Benefits: fewer topics, atomic multi-value updates, one retained message to
-restore full state. Booleans render via
-`{{ 'ON' if value_json.battery_charging else 'OFF' }}` with `payload_on: ON` /
-`payload_off: OFF`.
+restore full state. A missing value is JSON `null`, which a sensor template
+renders as `None` (unknown). Booleans render null-safe via
+`{% if value_json.on_grid is none %}None{% elif value_json.on_grid %}ON{% else %}OFF{% endif %}`
+with `payload_on: ON` / `payload_off: OFF`, so a missing value is unknown
+rather than `OFF` (which, for `on_grid`, would read as an outage); never
+`{{ 'ON' if … else 'OFF' }}`.
 
 ## The `~` base-topic abbreviation
 
 Set `~` once and reference it with a leading `~`:
 
 ```json
-{ "~": "ecoflow-stream/<serial>",
+{ "~": "ecoflow-stream/<device_id>",
   "state_topic": "~/state",
   "availability_topic": "~/availability" }
 ```
@@ -57,14 +62,14 @@ device:
 
 ```json
 { "device": {
-    "identifiers": ["<serial>"],
+    "identifiers": ["<device_id>"],
     "manufacturer": "EcoFlow",
-    "model": "STREAM AC",
+    "model": "STREAM AC 5000",
     "name": "EcoFlow STREAM" } }
 ```
 
-`unique_id` = `<serial>_<key>` (stable, unique) — required for the entity to
-be editable in the HA UI, and deliberately serial-scoped so a rename never
+`unique_id` = `<device_id>_<key>` (stable, unique) — required for the entity
+to be editable in the HA UI, and deliberately device-scoped so a rename never
 orphans the registry row. **Entity ids come from a separate prefix**
 (`HA_OBJECT_ID_PREFIX`, default `ecoflow_stream`): publish `object_id` =
 `<prefix>_<key>` **and** `default_entity_id` = `<component>.<prefix>_<key>`,
@@ -73,35 +78,56 @@ so HA assigns `sensor.ecoflow_stream_battery_soc`. Current cores read
 `object_id`; emitting both is safe because the MQTT platform discovery schemas
 drop unknown keys (`extra=vol.REMOVE_EXTRA`).
 
+Secondary entities (such as pack, cell, count, fault, setting and identity
+values) carry `"enabled_by_default": false`, so HA registers them disabled
+and the owner enables what they want; primary entities omit the key, whose
+default is true.
+
 ## Availability (LWT)
 
-- Set a **Last Will** on `~/availability` = `offline`, retained.
-- Publish `online` (retained) after connect.
-- On graceful stop, publish `offline` (retained) **explicitly**, then
-  disconnect.
-- Every entity sets `availability_topic: ~/availability`,
-  `payload_available: online`, `payload_not_available: offline`. All entities
-  go unavailable together on disconnect.
-- Distinguish MQTT availability from device reachability: if reading the
-  device fails, values go stale — consider a separate "last update" timestamp
-  entity rather than flapping availability on every failed read.
+Two retained availability topics, both `online` / `offline`:
+
+- **Bridge** `~/availability`: the daemon's broker connection. Set a **Last
+  Will** on it = `offline`, QoS 1, retained, with **no Will delay**, so the
+  broker publishes it at once when the connection drops without a
+  DISCONNECT. Publish `online` (retained) after every connect.
+- **Device** `~/device`: whether the readings are current (identity read and
+  the fast tier fresh), published on transitions.
+- On graceful stop, publish `offline` (retained) **explicitly**, device
+  first, then bridge, then disconnect normally (a normal DISCONNECT discards
+  the Will).
+- A reading entity lists both and needs both:
+  `"availability": [{"topic": "ecoflow-stream/<device_id>/availability", …}, {"topic": "ecoflow-stream/<device_id>/device", …}]`
+  with `"availability_mode": "all"`, each entry spelling out
+  `payload_available: online` and `payload_not_available: offline`. List
+  entries use **full topics**, not `~/…`, so they do not rely on `~`
+  expansion inside list items.
+- A bridge-health entity (`device_connected`, `last_update`) uses the bridge
+  topic only (`availability_topic: ~/availability` with the two payloads),
+  so it stays available, and can say the device is unreachable, while the
+  device topic is `offline`.
 
 ## device_class / state_class cheatsheet
 
 - **Power** (W): `device_class: power`, `state_class: measurement`. Where
   power is **signed**, the sign encodes direction (e.g. battery charge versus
   discharge) — expose the signed value, don't split into two entities.
-- **Energy** (kWh): `device_class: energy`. A lifetime counter that never
-  resets → `state_class: total` without `last_reset`. A counter that only goes
-  up and restarts from 0, such as a **daily** counter that resets at midnight
-  → `state_class: total_increasing`; HA takes the drop as a new meter cycle.
-  Use `total` with `last_reset` (`last_reset_value_template` in MQTT) only for
-  a value that can also go down and resets at known moments.
+- **Energy** (kWh): `device_class: energy`. A counter that only goes up and
+  may restart from 0 → `state_class: total_increasing`; HA takes a drop as a
+  new meter cycle. That covers a **daily** counter that resets at midnight
+  and a lifetime counter whose reset behaviour is unknown, such as this
+  device's: `total` there would book a reset as the whole lifetime figure of
+  negative energy. Publish missing or non-finite values as `null`, never 0,
+  or a spurious 0 counts as a reset. Use `total` with `last_reset`
+  (`last_reset_value_template` in MQTT) only for a value that can also go
+  down and resets at known moments.
 - **Voltage / current / temperature / frequency**: matching `device_class`
   (`voltage`, `current`, `temperature`, `frequency`),
   `state_class: measurement`.
-- **Battery SOC / SOH** (%): `device_class: battery`,
-  `state_class: measurement`.
+- **Battery SOC** (%): `device_class: battery`, `state_class: measurement`.
+- **Battery SOH** (%): **no** `device_class` (`battery` means charge level,
+  which state of health is not), `state_class: measurement`,
+  `entity_category: diagnostic`.
 - **Duration** (seconds): `device_class: duration`,
   `unit_of_measurement: s`. A point in time is a `timestamp` sensor (RFC3339
   string, no unit).
@@ -125,8 +151,10 @@ half-and-half within a payload confusingly.
 ## Pitfalls
 
 - Forgetting `retain=true` → entities vanish after a broker restart.
-- `total` without `last_reset` on a **daily** counter that resets at midnight
-  → HA records the midnight drop as negative energy; use `total_increasing`.
+- `total` without `last_reset` on a counter that can reset (a **daily**
+  counter at midnight, or a lifetime counter whose reset behaviour is
+  unknown) → HA records the drop as negative energy; use
+  `total_increasing`.
 - Splitting a signed power value into **two independently sourced** entities
   → they can disagree; publish one signed value. Deriving unsigned
   `battery_charge_power` / `battery_discharge_power` as

@@ -1,6 +1,6 @@
 # 00 — Overview
 
-`ecoflow-stream-manager` will bridge an EcoFlow STREAM system to MQTT with
+`ecoflow-stream-manager` bridges an EcoFlow STREAM system to MQTT with
 Home Assistant autodiscovery. The supported device is the Stream AC 5000,
 reached over local Modbus TCP only, never the EcoFlow cloud.
 
@@ -10,11 +10,13 @@ This page says what exists today and what does not. Requirement IDs live in
 ## What exists
 
 - **Project skeleton.** Go 1.27 module with three dependencies (`cobra` for
-  the command tree, `godotenv` to load `.env`, `paho.golang` for MQTT). `make build`, `vet`, `test`,
-  `test-e2e`, `lint` and `fmt-check`, and a CI workflow that runs all of them
-  on every pull request to `master` and again on every push to `master`, in
-  mock mode; on every pull request CI also builds the container image,
-  without pushing it. After the checks pass on `master`, release-please
+  the command tree, `godotenv` to load `.env`, `paho.golang` for MQTT).
+  `make build`, `vet`, `test`, `test-e2e`, `lint` and `fmt-check`, and a CI
+  workflow that runs all of them on every pull request to `master` and again
+  on every push to `master`, in mock mode, plus an `mqtt` job that runs
+  `make test-mqtt` against a digest-pinned Mosquitto on loopback; on every
+  pull request CI also builds the container image, without pushing it.
+  After the checks pass on `master`, release-please
   maintains a Release PR; merging it cuts the version tag, the GitHub
   Release and the changelog entry.
 - **Configuration** (`internal/config`). Environment variables listed in
@@ -57,10 +59,16 @@ This page says what exists today and what does not. Requirement IDs live in
   (`linux/amd64`, `linux/arm64`) on each release; the version shows in
   `--version`, the start-up log and the status page. See
   [`06-container.md`](06-container.md).
+- **MQTT and Home Assistant** (`internal/homeassistant`,
+  `internal/publisher`, `internal/mqtt`). `serve` publishes 38 discovery
+  configs (14 entities enabled by default), a retained state document, and
+  two availability topics, one for the bridge (also the Last Will) and one
+  for the device, to an MQTT broker. It runs only with `MODE=live` and
+  `MQTT_BROKER_URL`; in mock mode it publishes into a discarding publisher
+  instead. See [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md).
 
 ## What does not exist yet
 
-- MQTT publishing and Home Assistant discovery.
 - A JSON view of the reading.
 - Any control of the device: settings, limits, control point, heartbeat. No
   code writes a register.
@@ -69,7 +77,10 @@ This page says what exists today and what does not. Requirement IDs live in
 
 ## What comes next
 
-The owner runs the published image with `serve --live` on their own network for
-several days to see whether stalls and reconnects occur on this unit. The
-next design adds MQTT publishing with Home Assistant discovery, built on the
-typed core; control of the device comes after that.
+The owner runs a release image with `MODE=live`, `--live` and
+`MQTT_BROKER_URL` pointing at their own broker, and checks the device in Home
+Assistant: 14 enabled entities, the energy counters accepted by the Energy
+dashboard, the readings unavailable within 3 × the fast interval when the
+device drops off the network while "Device connected" reads off, and both
+availability topics `offline` after a graceful stop. Control of the device
+comes after that.
