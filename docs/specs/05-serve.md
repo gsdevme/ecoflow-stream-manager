@@ -70,7 +70,8 @@ In this order:
 1. Load the configuration; an invalid one fails with `serve: …`.
 2. Apply the two-key rule above.
 3. Build the logger and log `serve starting` with the redacted config and
-   the version (see [`06-container.md`](06-container.md#version)).
+   the version (see [`06-container.md`](06-container.md#version)). In live
+   mode without `MQTT_BROKER_URL`, log `mqtt off` at Info.
 4. In mock mode, start the mock device.
 5. Build the poller. Options it refuses, such as a `POLL_PACE` too long for
    the fast pass to fit `POLL_FAST_INTERVAL`, fail with `serve: poller: …`
@@ -80,13 +81,27 @@ In this order:
    start serving HTTP.
 7. Start the poller. A failed first dial is not fatal: the poller backs off
    and `/readyz` reports not ready.
-8. Wait for the context to end (SIGINT or SIGTERM) or the HTTP server to
+8. Unless MQTT is off, start the MQTT goroutine: wait for the device ID,
+   then either build the broker client and connect under
+   `context.WithoutCancel` (live mode) or use the discarding or hooked
+   publisher (mock mode), run the republish pass and run the loop. A broker
+   that is down never stops start-up or the poller. See
+   [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#start-up-and-teardown).
+9. Wait for the context to end (SIGINT or SIGTERM) or the HTTP server to
    fail (`serve: http: …`).
 
-Once serving, every exit takes one teardown path: stop the poller and wait
-for it, which closes the device connection; shut HTTP down gracefully within
-5 s (if that fails, the server is closed and `http shutdown failed` is logged
-at Warn); close the mock device. A failure in steps 5 or 6 closes the mock
+Once serving, every exit takes one teardown path. The MQTT steps run first,
+so `offline` is published while the poller and the page still run: stop the
+MQTT goroutine and wait for it; stop the client's connection-up hooks,
+cancelling and draining any running republish pass; publish device
+`offline`, then bridge `offline`; disconnect from the broker. Each MQTT step
+runs within 5 s of a context derived with `context.WithoutCancel`, is
+skipped when its client or service was never built, and on failure is
+logged at Warn (`mqtt offline failed`, `mqtt disconnect failed`) without
+changing the exit status. Then stop the poller and wait for it, which closes
+the device connection; shut HTTP down gracefully within 5 s (if that fails,
+the server is closed and `http shutdown failed` is logged at Warn); close the
+mock device. A failure in steps 5 or 6 closes the mock
 device if it was started. A signal logs `serve stopping` and exits 0.
 Any returned error is printed as `error: <message>` on stderr and exits 1.
 

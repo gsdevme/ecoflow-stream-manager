@@ -13,6 +13,7 @@ import (
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/cmd"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/publisher"
 )
 
 // serveEnv returns the base serve environment in mock mode on a free
@@ -218,5 +219,48 @@ func TestServePaceTooSlowForFastPass(t *testing.T) {
 		if counts := rec.mock.FunctionCounts(); len(counts) != 0 {
 			t.Errorf("mock saw requests %v, want none", counts)
 		}
+	}
+}
+
+func TestServeMockPublishesThenGoesOffline(t *testing.T) {
+	rec := publisher.NewRecording()
+	_, _, cancel, done := startServe(t, cmd.Hooks{MQTTPublisher: rec})
+	waitFor(t, 10*time.Second, "state published", func() bool {
+		_, ok := rec.Last("ecoflow-stream/102c5e939dae/state")
+		return ok
+	})
+	cancel()
+	awaitResult(t, done, 5*time.Second)
+	got := rec.Records()
+	if len(got) < 2 {
+		t.Fatalf("records = %d, want at least 2", len(got))
+	}
+	for i, want := range []string{"ecoflow-stream/102c5e939dae/device", "ecoflow-stream/102c5e939dae/availability"} {
+		r := got[len(got)-2+i]
+		if r.Topic != want || string(r.Payload) != "offline" {
+			t.Errorf("record %d from the end = %s %q, want %s offline", 2-i, r.Topic, r.Payload, want)
+		}
+	}
+}
+
+func TestServeLogsDeviceID(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var logs lockedBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.RunWith(ctx, []string{"serve"}, env(serveEnv(map[string]string{"LOG_FORMAT": "json"})), io.Discard, &logs, cmd.Hooks{})
+	}()
+	waitFor(t, 10*time.Second, "device id logged", func() bool {
+		return strings.Contains(logs.String(), `"msg":"device id"`)
+	})
+	cancel()
+	awaitResult(t, done, 5*time.Second)
+	out := logs.String()
+	if got := startLine(t, out, "device id")["id"]; got != "102c5e939dae" {
+		t.Errorf("device id = %v, want 102c5e939dae", got)
+	}
+	if strings.Contains(out, `"msg":"mqtt off"`) {
+		t.Error("mock mode logged mqtt off")
 	}
 }

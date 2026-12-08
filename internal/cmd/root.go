@@ -12,6 +12,7 @@ import (
 	"github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/publisher"
 	"github.com/spf13/cobra"
 )
 
@@ -27,8 +28,9 @@ func Run(ctx context.Context, args []string, getenv func(string) string, stdout,
 }
 
 // Hooks are test seams into the command tree. The zero Hooks is what Run
-// uses: the mock device serves [mockdevice.Synthetic] with no options.
-// MockWords, MockOptions and OnMock apply to MODE=mock only; OnServe is
+// uses: the mock device serves [mockdevice.Synthetic] with no options and
+// serve's MQTT bridge publishes into a discarding publisher. MockWords,
+// MockOptions, OnMock and MQTTPublisher apply to MODE=mock only; OnServe is
 // called in both modes with the bound HTTP address, after the bind and
 // before serving.
 type Hooks struct {
@@ -43,6 +45,9 @@ type Hooks struct {
 	// OnServe, when set, is called by serve with the address its HTTP
 	// listener is bound to.
 	OnServe func(httpAddr string)
+	// MQTTPublisher, when set, receives everything serve would publish in
+	// MODE=mock instead of the discarding publisher.
+	MQTTPublisher publisher.Publisher
 }
 
 // RunWith is Run with test hooks. It exists for tests; main calls Run.
@@ -61,7 +66,7 @@ func RunWith(ctx context.Context, args []string, getenv func(string) string, std
 func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 	root := &cobra.Command{
 		Use:           binaryName,
-		Short:         "Read-only tooling and status page for the EcoFlow Stream AC 5000 over local Modbus TCP (MQTT bridge planned)",
+		Short:         "Read-only tooling and status page for the EcoFlow Stream AC 5000 over local Modbus TCP, publishing to MQTT with Home Assistant discovery",
 		Version:       buildinfo.Version,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
