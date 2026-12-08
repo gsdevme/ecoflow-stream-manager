@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/modbus"
@@ -92,7 +93,7 @@ func runCapture(ctx context.Context, getenv func(string) string, stdout, stderr 
 		return err
 	}
 	log := newLogger(cfg, stderr)
-	log.InfoContext(ctx, "capture starting", "config", cfg, "pace", fl.pace, "probe_connections", fl.probeConnections)
+	log.InfoContext(ctx, "capture starting", "config", cfg, "version", buildinfo.Version, "pace", fl.pace, "probe_connections", fl.probeConnections)
 
 	synthetic := cfg.Mode == config.ModeMock
 	var addr string

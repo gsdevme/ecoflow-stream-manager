@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 
+	"github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
 	"github.com/spf13/cobra"
@@ -55,11 +56,13 @@ func RunWith(ctx context.Context, args []string, getenv func(string) string, std
 
 // newRootCommand returns the root command with its subcommands, each given
 // getenv and hooks. Run bare, the root prints its help; any positional
-// argument that is not a subcommand is an error.
+// argument that is not a subcommand is an error. --version (or -v) prints
+// "ecoflow-stream-manager version <buildinfo.Version>".
 func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 	root := &cobra.Command{
 		Use:           binaryName,
 		Short:         "Read-only tooling and status page for the EcoFlow Stream AC 5000 over local Modbus TCP (MQTT bridge planned)",
+		Version:       buildinfo.Version,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,

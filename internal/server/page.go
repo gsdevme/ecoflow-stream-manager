@@ -26,9 +26,10 @@ const dash = "—"
 // statusView is everything the status page shows, pre-formatted as strings
 // so the template only ranges and branches.
 type statusView struct {
-	Mode   string
-	Uptime string
-	Now    string
+	Mode    string
+	Version string
+	Uptime  string
+	Now     string
 	// Ready is "ready" or "not ready: <reason>", as /readyz reports it.
 	Ready string
 	// RefreshSeconds is the fast tier interval in whole seconds, at least 1,
@@ -101,6 +102,7 @@ func buildStatusView(snap *telemetry.Snapshot, opts Options, now time.Time) stat
 	_, ready := snap.Readiness(now)
 	v := statusView{
 		Mode:           opts.Mode,
+		Version:        orDash(opts.Version),
 		Uptime:         now.Sub(opts.Started).Truncate(time.Second).String(),
 		Now:            formatTime(now),
 		Ready:          ready,
@@ -338,6 +340,14 @@ func str(p *string) string {
 		return dash
 	}
 	return *p
+}
+
+// orDash returns s, or a dash when s is empty.
+func orDash(s string) string {
+	if s == "" {
+		return dash
+	}
+	return s
 }
 
 // integer formats *p in decimal, or a dash for nil.
