@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/gsdevme/ecoflow-stream-manager/compare/v0.1.0...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* **cmd:** add the serve command with status page and poller ([c5811ca](https://github.com/gsdevme/ecoflow-stream-manager/commit/c5811ca839b8aac21a79a031e7bcc7ed06969285))
+* **cmd:** stamp the build version into --version, logs and the page ([f8d841a](https://github.com/gsdevme/ecoflow-stream-manager/commit/f8d841a5631fb8273fb1d9b44f2106b4f93d51cb))
+* **config:** add poll intervals, pace and HTTP address ([900c9a4](https://github.com/gsdevme/ecoflow-stream-manager/commit/900c9a43409c5a5fc3184e9dcea8dee85c2e12fb))
+* **mockdevice:** add runtime controls and poller loopback tests ([46b55df](https://github.com/gsdevme/ecoflow-stream-manager/commit/46b55dfcf596334236872c89bcbae37861754b5b))
+* **poller:** add the tiered poll loop with reconnect and backoff ([4126b06](https://github.com/gsdevme/ecoflow-stream-manager/commit/4126b068de4b82c813e03801ee70c6c678c225a7))
+* **poller:** count failures by minute and log state transitions ([de34cc5](https://github.com/gsdevme/ecoflow-stream-manager/commit/de34cc58721b0e24207b5b0fcc855fe4731a6dc6))
+* **server:** add the status page, healthz and readyz ([23e5f27](https://github.com/gsdevme/ecoflow-stream-manager/commit/23e5f2702e5656f53f59e24bb29738368fb17b16))
+* **stream:** add the tiered poll plan and value-level masking ([15500a6](https://github.com/gsdevme/ecoflow-stream-manager/commit/15500a61a172c088b8c9a7c56c2dafeb30e7c924))
+* **stream:** decode a block read into fields with RegistersIn and DecodeSpan ([70aeedc](https://github.com/gsdevme/ecoflow-stream-manager/commit/70aeedce6381f14b4cbf2c0268bbf2a02367a33f))
+* **telemetry:** add the raw table and the typed reading core ([f164b67](https://github.com/gsdevme/ecoflow-stream-manager/commit/f164b6778e53257040145275863781ca823dc945))
+* **telemetry:** add the snapshot, readiness, staleness and oddities ([6345684](https://github.com/gsdevme/ecoflow-stream-manager/commit/634568426303a8c319f4776d98ce021ebb0b68c6))
+
 ## 0.1.0 (2026-12-07)
 
 
