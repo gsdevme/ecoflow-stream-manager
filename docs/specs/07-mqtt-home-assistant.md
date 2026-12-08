@@ -477,3 +477,87 @@ replaced with `REDACTED`. The original error stays in the chain for
 | `mqtt connected` | Info | the connection comes up |
 | `mqtt connection lost` | Warn | an established connection drops |
 | `mqtt connection attempt failed` (`err`) | Warn, then Debug | Warn on the first failed attempt of an outage and every 5 minutes after; Debug for the attempts between |
+
+## Configuration
+
+The variables are listed in [`05-serve.md`](05-serve.md#configuration).
+MQTT is on only with `MODE=live` and `MQTT_BROKER_URL` set; in live mode
+without a broker URL, `serve` logs `mqtt off` at Info after
+`serve starting`, and builds no client and runs no service.
+`MQTT_USERNAME`, `MQTT_PASSWORD` and `MQTT_CLIENT_ID` are read in live mode
+only. `MQTT_TOPIC_PREFIX` sets the first segment of the state and
+availability topics, `HA_DISCOVERY_PREFIX` the first segment of the
+discovery topics (it must match the discovery prefix Home Assistant listens
+on), and `HA_OBJECT_ID_PREFIX` the Home Assistant entity IDs, which come
+from `object_id` and `default_entity_id`
+(`<component>.<HA_OBJECT_ID_PREFIX>_<key>`, see
+[Discovery payloads](#discovery-payloads)).
+
+## Start-up and teardown
+
+`serve` starts, in this order (the full list is in
+[`05-serve.md`](05-serve.md#lifecycle)):
+
+1. Load the configuration and apply the live guard.
+2. Log `serve starting`; in live mode without a broker URL, log `mqtt off`.
+3. In mock mode, start the mock device.
+4. Build the poller.
+5. Bind `HTTP_ADDR`, call `OnServe` and serve HTTP.
+6. Start the poller.
+7. Unless MQTT is off, start the MQTT goroutine. It waits for the device ID
+   (`AwaitDeviceID`, checking every `POLL_FAST_INTERVAL`) and logs
+   `device id` at Info with the ID (the hash only), builds the Home
+   Assistant config from the three prefixes and the ID, then:
+   - with a broker: builds the client with the Will on the bridge
+     availability topic and the republish pass as its connection-up hook,
+     builds the service on it, then connects under
+     `context.WithoutCancel`, without waiting for the broker, and runs the
+     loop. A client that cannot be built or started logs
+     `mqtt client failed` at Warn and publishes nothing;
+   - in mock mode: runs one republish pass into the discarding or hooked
+     publisher, then the loop;
+   - when the identity has been read with no serial number: logs
+     `mqtt off: device reported no serial number` at Warn and publishes
+     nothing.
+
+   A broker that is down never stops start-up or the poller.
+8. Wait for the context to end or the HTTP server to fail.
+
+Once serving, every exit takes one teardown path, MQTT first, so `offline`
+is published while the poller and the page still run. Each MQTT step is
+bounded by 5 s of a context derived with `context.WithoutCancel`, since the
+serve context has usually ended:
+
+1. Cancel the MQTT goroutine and wait for it: the loop stops, and an
+   `AwaitDeviceID` still waiting returns.
+2. If a client was built, `StopHooks`: no new connection-up hook starts, and
+   a running republish pass is cancelled and drained.
+3. If a service was built, `Offline`: device `offline`, then bridge
+   `offline`. A failure logs `mqtt offline failed` at Warn.
+4. If a client was built, `Disconnect`: a normal DISCONNECT, so the broker
+   discards the Will, no longer needed. A failure logs
+   `mqtt disconnect failed` at Warn.
+5. Stop the poller and wait for it, shut HTTP down within 5 s and close the
+   mock device.
+
+This order is what keeps `online` from being the last retained availability
+message: the loop has stopped, so no tick follows, and every republish pass
+has ended before `Offline` publishes. MQTT failures never change the exit
+status.
+
+**A device unreachable at start-up.** The bridge connects only after the
+first identity read, because the Will's topic contains the device ID. Until
+then nothing is published, and Home Assistant keeps what the previous run
+left retained, normally bridge and device `offline`, so the entities show
+unavailable. A broker misconfiguration (wrong URL or credentials) is
+therefore not visible until the device answers.
+
+## Mock mode
+
+Mock mode never builds a broker client, and `MQTT_BROKER_URL`, its
+companions and `MQTT_CLIENT_ID` are ignored, as the `DEVICE_*` variables
+are. The service publishes into `Discard`, which logs each message at Debug
+(`mqtt discard`) and drops it, or into `Hooks.MQTTPublisher` when a test
+sets it. Once the device ID is known, one republish pass runs, standing in
+for the connection-up hook, then the loop; teardown publishes device and
+bridge `offline` into the same publisher, so tests see them.

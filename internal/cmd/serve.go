@@ -1,11 +1,13 @@
 // The serve command composes the daemon: it loads the config, guards the
 // real device behind MODE=live plus --live, starts the mock device in mock
-// mode, binds the HTTP listener, then runs the poller and the read-only
-// status page until the context is cancelled. Once serving, every exit,
-// clean or not, takes one teardown path: stop the poller and wait for it (it
-// closes the device connection), shut down HTTP, close the mock; an exit
-// before serving closes only what was started. The device address is never
-// logged, rendered or put in an error.
+// mode, binds the HTTP listener, then runs the poller, the read-only status
+// page and, unless MQTT is off, the MQTT bridge until the context is
+// cancelled. Once serving, every exit, clean or not, takes one teardown
+// path: stop the MQTT bridge and wait for it, stop its connection-up hooks,
+// publish device and bridge offline and disconnect; then stop the poller
+// and wait for it (it closes the device connection), shut down HTTP, close
+// the mock; an exit before serving closes only what was started. The device
+// address is never logged, rendered or put in an error.
 
 package cmd
 
@@ -64,7 +66,11 @@ status page, /healthz answers while the process runs and /readyz answers 200
 once the identity has been read and the fast tier is fresh.
 
 In MODE=mock it polls a synthetic device on loopback. Polling the real
-device needs both MODE=live and the --live flag.`,
+device needs both MODE=live and the --live flag.
+
+Once the device ID is known, with MODE=live and MQTT_BROKER_URL it publishes
+Home Assistant discovery, availability and state to the broker; in MODE=mock
+it publishes into a discarding publisher.`,
 		Args: cobra.NoArgs,
 		RunE: sc.runE,
 	}
@@ -76,8 +82,14 @@ device needs both MODE=live and the --live flag.`,
 // returns an error if the config or mode guard fails, the poller cannot be
 // built, the HTTP address cannot be bound, or the HTTP server fails. The
 // config and the guard are checked before any listener or dial, and the
-// HTTP address is bound before the poller starts. stdout is unused: serve
-// writes only log lines, to stderr.
+// HTTP address is bound before the poller starts. In live mode without a
+// broker URL it logs mqtt off after serve starting. Unless MQTT is off, the
+// MQTT bridge starts after the poller, in its own goroutine, and a broker
+// that is down never stops start-up. On exit the bridge's deferred teardown
+// runs before the poller's: stop and await the bridge, then stop hooks,
+// publish offline and disconnect, so offline goes out while the poller and
+// page still run; MQTT failures never change the result. stdout is unused:
+// serve writes only log lines, to stderr.
 func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writer, fl serveFlags, hooks Hooks) error {
 	cfg, err := config.LoadServe(getenv)
 	if err != nil {
@@ -88,6 +100,10 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 	}
 	log := newLogger(cfg, stderr)
 	log.InfoContext(ctx, "serve starting", "config", cfg, "version", buildinfo.Version)
+	mode := mqttModeOf(cfg)
+	if mode == mqttModeOff {
+		log.InfoContext(ctx, "mqtt off")
+	}
 
 	var addr string
 	if cfg.Mode == config.ModeMock {
@@ -111,6 +127,7 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
+	bridge := newMQTTBridge(cfg, mode, log, p, hooks)
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -137,6 +154,17 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		stopPoll()
 		wg.Wait()
 	}()
+
+	if bridge != nil {
+		mqttCtx, stopMQTT := context.WithCancel(ctx)
+		var mwg sync.WaitGroup
+		mwg.Go(func() { bridge.run(mqttCtx) })
+		defer func() {
+			stopMQTT()
+			mwg.Wait()
+			bridge.teardown(ctx)
+		}()
+	}
 
 	select {
 	case <-ctx.Done():

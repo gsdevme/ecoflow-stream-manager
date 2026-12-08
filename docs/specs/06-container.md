@@ -70,6 +70,10 @@ Either live key alone makes the container exit 1 before it binds or dials
 (the two-key rule in [`05-serve.md`](05-serve.md#modes-and-the-two-key-live-rule)).
 `LOG_FORMAT=json` suits a cluster's log collector.
 
+Publishing to MQTT needs `MQTT_BROKER_URL` in live mode, and usually
+`MQTT_USERNAME` and `MQTT_PASSWORD`; see
+[`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#configuration).
+
 ## Version
 
 The binary carries the version it was built with. `--version` prints
@@ -145,6 +149,13 @@ spec:
               value: "502"
             - name: LOG_FORMAT
               value: json
+            - name: MQTT_BROKER_URL
+              value: mqtt://<broker-address>:1883
+            - name: MQTT_USERNAME
+              value: <mqtt-username>
+            - name: MQTT_PASSWORD      # the password belongs in a Secret, never inline
+              valueFrom:
+                secretKeyRef: { name: <secret-name>, key: <secret-key> }
           ports:
             - name: http
               containerPort: 8080
