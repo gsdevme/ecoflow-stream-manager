@@ -34,11 +34,12 @@ connection is dialled:
 ## Configuration
 
 Besides `MODE`, the `DEVICE_*` and the `LOG_*` variables (see `.env.dist`),
-`serve` uses four variables, read by `config.LoadServe`. All four are
-validated in every mode, every invalid variable is reported at once with the
-rest, and the logged config shows all four. Only `serve` reads them:
+`serve` uses the four polling and HTTP variables and seven MQTT variables,
+read by `config.LoadServe`. Every invalid variable is reported at once with
+the rest, and the logged config shows all eleven. Only `serve` reads them:
 `capture` loads its configuration with `config.Load`, which leaves their
-defaults in place, so a bad `HTTP_ADDR` never stops a capture.
+defaults in place, so a bad `HTTP_ADDR` or `MQTT_TOPIC_PREFIX` never stops a
+capture.
 
 | Variable | Default | Rule |
 |---|---|---|
@@ -46,6 +47,19 @@ defaults in place, so a bad `HTTP_ADDR` never stops a capture.
 | `POLL_SLOW_INTERVAL` | `60s` | A Go duration from `POLL_FAST_INTERVAL` to 1 h. |
 | `POLL_PACE` | `100ms` | A Go duration from 0 to 1 s, and at most `POLL_FAST_INTERVAL` divided by the 6 fast blocks; see pacing in [`03-polling.md`](03-polling.md). |
 | `HTTP_ADDR` | `:8080` | `host:port`; an empty host means all interfaces; port 0 picks a free port. |
+| `MQTT_BROKER_URL` | empty (MQTT off) | Live mode only. When set: a URL with scheme `mqtt`, `tcp`, `mqtts`, `ssl`, `tls`, `ws` or `wss`, a host, and no user information. |
+| `MQTT_USERNAME` | empty | Live mode only. Any string. |
+| `MQTT_PASSWORD` | empty | Live mode only. Any string. |
+| `MQTT_CLIENT_ID` | `ecoflow-stream-manager` | Live mode only. 1 to 23 characters of `[0-9A-Za-z_-]`. |
+| `MQTT_TOPIC_PREFIX` | `ecoflow-stream` | Every mode. Non-empty; no `+`, `#`, NUL or leading or trailing `/`. |
+| `HA_DISCOVERY_PREFIX` | `homeassistant` | Every mode. As `MQTT_TOPIC_PREFIX`. |
+| `HA_OBJECT_ID_PREFIX` | `ecoflow_stream` | Every mode. Lower-case letters, digits and underscores only (`^[a-z0-9_]+$`). |
+
+The polling and HTTP variables and the three prefixes are validated in every
+mode. MQTT is on only in live mode with `MQTT_BROKER_URL` set. The broker
+variables are ignored in mock mode, as the `DEVICE_*` variables are. The
+password and the broker host are logged as `REDACTED`, and no validation
+error quotes either.
 
 `DEVICE_TIMEOUT` (default 5 s) is the per-request timeout in live mode.
 

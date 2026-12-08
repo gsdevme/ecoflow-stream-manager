@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,11 @@ func TestLoadDefaults(t *testing.T) {
 		PollSlowInterval: time.Minute,
 		PollPace:         100 * time.Millisecond,
 		HTTPAddr:         ":8080",
+
+		MQTTClientID:      "ecoflow-stream-manager",
+		MQTTTopicPrefix:   "ecoflow-stream",
+		HADiscoveryPrefix: "homeassistant",
+		HAObjectIDPrefix:  "ecoflow_stream",
 	}
 	if *cfg != want {
 		t.Errorf("Load(empty) = %+v, want %+v", *cfg, want)
@@ -79,6 +85,11 @@ func TestLoadParsesLiveValues(t *testing.T) {
 		PollSlowInterval: time.Minute,
 		PollPace:         100 * time.Millisecond,
 		HTTPAddr:         ":8080",
+
+		MQTTClientID:      "ecoflow-stream-manager",
+		MQTTTopicPrefix:   "ecoflow-stream",
+		HADiscoveryPrefix: "homeassistant",
+		HAObjectIDPrefix:  "ecoflow_stream",
 	}
 	if *cfg != want {
 		t.Errorf("Load = %+v, want %+v", *cfg, want)
@@ -175,18 +186,34 @@ func TestConfigNeverLogsHost(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
+	for name, out := range renderings(cfg) {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(out, "REDACTED") || strings.Contains(out, host) {
+				t.Errorf("output does not redact the host:\n%s", out)
+			}
+		})
+	}
+}
 
-	logText := func(v any) string {
-		var buf bytes.Buffer
-		slog.New(slog.NewTextHandler(&buf, nil)).Info("config", "config", v)
-		return buf.String()
-	}
-	logJSON := func(v any) string {
-		var buf bytes.Buffer
-		slog.New(slog.NewJSONHandler(&buf, nil)).Info("config", "config", v)
-		return buf.String()
-	}
-	tests := map[string]string{
+// logText renders v as the value of a slog text-handler record.
+func logText(v any) string {
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("config", "config", v)
+	return buf.String()
+}
+
+// logJSON renders v as the value of a slog JSON-handler record.
+func logJSON(v any) string {
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("config", "config", v)
+	return buf.String()
+}
+
+// renderings returns every way cfg is commonly printed, keyed by a name for
+// the subtest: slog text and JSON, fmt's default, %+v and %#v, each from a
+// pointer and a value where both apply.
+func renderings(cfg *config.Config) map[string]string {
+	return map[string]string{
 		"slog text pointer":  logText(cfg),
 		"slog text value":    logText(*cfg),
 		"slog json pointer":  logJSON(cfg),
@@ -196,13 +223,6 @@ func TestConfigNeverLogsHost(t *testing.T) {
 		"%+v value":          fmt.Sprintf("%+v", *cfg),
 		"%#v pointer":        fmt.Sprintf("%#v", cfg),
 		"%#v value":          fmt.Sprintf("%#v", *cfg),
-	}
-	for name, out := range tests {
-		t.Run(name, func(t *testing.T) {
-			if !strings.Contains(out, "REDACTED") || strings.Contains(out, host) {
-				t.Errorf("output does not redact the host:\n%s", out)
-			}
-		})
 	}
 }
 
@@ -318,5 +338,201 @@ func TestLogValueIncludesPollAndHTTP(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("log output does not contain %s:\n%s", want, out)
 		}
+	}
+}
+
+// liveMQTT is a valid live environment with MQTT on, extra applied over it.
+func liveMQTT(extra map[string]string) map[string]string {
+	vars := map[string]string{
+		"MODE":            "live",
+		"DEVICE_HOST":     "192.0.2.7",
+		"MQTT_BROKER_URL": "mqtts://broker.example:8883",
+		"MQTT_USERNAME":   "esm",
+		"MQTT_PASSWORD":   "hunter2secret",
+		"MQTT_CLIENT_ID":  "esm_1",
+	}
+	maps.Copy(vars, extra)
+	return vars
+}
+
+func TestLoadServeMQTTLive(t *testing.T) {
+	cfg, err := config.LoadServe(env(liveMQTT(nil)))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	if cfg.MQTTBrokerURL != "mqtts://broker.example:8883" || cfg.MQTTUsername != "esm" ||
+		cfg.MQTTPassword != "hunter2secret" || cfg.MQTTClientID != "esm_1" || !cfg.MQTTEnabled() {
+		t.Errorf("LoadServe = %v, want the MQTT values and MQTTEnabled", cfg)
+	}
+}
+
+func TestLoadServeMQTTIgnoredInMock(t *testing.T) {
+	cfg, err := config.LoadServe(env(map[string]string{
+		"MQTT_BROKER_URL": "mqtt://user:pw@[::1",
+		"MQTT_USERNAME":   "esm",
+		"MQTT_PASSWORD":   "hunter2secret",
+		"MQTT_CLIENT_ID":  "this client id is far too long",
+	}))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	if cfg.MQTTBrokerURL != "" || cfg.MQTTClientID != "ecoflow-stream-manager" || cfg.MQTTEnabled() {
+		t.Errorf("mock LoadServe = %v, want broker variables ignored", cfg)
+	}
+	if cfg.MQTTUsername != "" || cfg.MQTTPassword != "" {
+		t.Errorf("mock LoadServe kept MQTT_USERNAME %q or a password (set %v), want both empty",
+			cfg.MQTTUsername, cfg.MQTTPassword != "")
+	}
+}
+
+func TestLoadServeBrokerURLRefused(t *testing.T) {
+	for _, tc := range []struct{ url, want string }{
+		{"mqtt://user:hunter2secret@[::1", "MQTT_BROKER_URL: not a valid URL"},
+		{"mqtt://user:hunter2secret@broker.example:1883", "MQTT_BROKER_URL: must not contain a user name or password; use MQTT_USERNAME and MQTT_PASSWORD"},
+		{"http://broker.example:1883", "MQTT_BROKER_URL: scheme must be one of mqtt, tcp, mqtts, ssl, tls, ws, wss"},
+		{"mqtt://:1883", "MQTT_BROKER_URL: missing host"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			_, err := config.LoadServe(env(liveMQTT(map[string]string{"MQTT_BROKER_URL": tc.url})))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v, want exactly %q", err, tc.want)
+			}
+			for _, secret := range []string{"hunter2secret", "broker.example", tc.url} {
+				if strings.Contains(err.Error(), secret) {
+					t.Errorf("error %q quotes %q", err, secret)
+				}
+			}
+		})
+	}
+}
+
+func TestLoadServeBrokerURLSchemes(t *testing.T) {
+	for _, scheme := range []string{"mqtt", "tcp", "mqtts", "ssl", "tls", "ws", "wss"} {
+		t.Run(scheme, func(t *testing.T) {
+			url := scheme + "://broker.example:1883"
+			cfg, err := config.LoadServe(env(liveMQTT(map[string]string{"MQTT_BROKER_URL": url})))
+			if err != nil {
+				t.Fatalf("LoadServe: %v", err)
+			}
+			if cfg.MQTTBrokerURL != url {
+				t.Errorf("MQTTBrokerURL = %q, want %q", cfg.MQTTBrokerURL, url)
+			}
+		})
+	}
+}
+
+func TestLoadServeMQTTInvalid(t *testing.T) {
+	type tc struct {
+		key, val string
+		live     bool
+	}
+	cases := []tc{
+		{"MQTT_CLIENT_ID", "abcdefghijklmnopqrstuvwx", true},
+		{"MQTT_CLIENT_ID", "bad id!", true},
+		{"HA_OBJECT_ID_PREFIX", "Ecoflow", false},
+		{"HA_OBJECT_ID_PREFIX", "eco-flow", false},
+	}
+	for _, key := range []string{"MQTT_TOPIC_PREFIX", "HA_DISCOVERY_PREFIX"} {
+		for _, val := range []string{"a/+/b", "a/#", "/lead", "trail/", "a\x00b"} {
+			cases = append(cases, tc{key, val, false})
+		}
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%s=%q", c.key, c.val), func(t *testing.T) {
+			vars := map[string]string{c.key: c.val}
+			if c.live {
+				vars = liveMQTT(vars)
+			}
+			cfg, err := config.LoadServe(env(vars))
+			if cfg != nil {
+				t.Errorf("LoadServe returned config %v, want nil", cfg)
+			}
+			wantErrMentions(t, err, c.key)
+		})
+	}
+}
+
+func TestLoadServeMQTTValid(t *testing.T) {
+	cfg, err := config.LoadServe(env(liveMQTT(map[string]string{
+		"MQTT_CLIENT_ID":      "abcdefghijklmnopqrstuvw",
+		"MQTT_TOPIC_PREFIX":   "home/ecoflow",
+		"HA_DISCOVERY_PREFIX": "ha",
+		"HA_OBJECT_ID_PREFIX": "eco_flow_2",
+	})))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	if cfg.MQTTClientID != "abcdefghijklmnopqrstuvw" || cfg.MQTTTopicPrefix != "home/ecoflow" ||
+		cfg.HADiscoveryPrefix != "ha" || cfg.HAObjectIDPrefix != "eco_flow_2" {
+		t.Errorf("LoadServe = %v, want the set client ID and prefixes", cfg)
+	}
+}
+
+func TestLoadIgnoresMQTTVariables(t *testing.T) {
+	cfg, err := config.Load(env(map[string]string{
+		"MQTT_TOPIC_PREFIX":   "a/#",
+		"HA_OBJECT_ID_PREFIX": "Bad",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.MQTTTopicPrefix != "ecoflow-stream" || cfg.HAObjectIDPrefix != "ecoflow_stream" {
+		t.Errorf("Load = %v, want the MQTT defaults", cfg)
+	}
+}
+
+func TestConfigNeverLogsMQTTSecrets(t *testing.T) {
+	cfg, err := config.LoadServe(env(liveMQTT(nil)))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	for name, out := range renderings(cfg) {
+		t.Run(name, func(t *testing.T) {
+			for _, secret := range []string{"hunter2secret", "broker.example"} {
+				if strings.Contains(out, secret) {
+					t.Errorf("output contains %q:\n%s", secret, out)
+				}
+			}
+		})
+	}
+
+	out := logText(cfg)
+	for _, want := range []string{
+		"mqtt_broker_url=mqtts://REDACTED:8883",
+		"mqtt_password=REDACTED",
+		"mqtt_username=esm",
+		"mqtt_client_id=esm_1",
+		"mqtt_topic_prefix=ecoflow-stream",
+		"ha_discovery_prefix=homeassistant",
+		"ha_object_id_prefix=ecoflow_stream",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log output does not contain %s:\n%s", want, out)
+		}
+	}
+
+	cfg, err = config.LoadServe(env(liveMQTT(map[string]string{
+		"MQTT_PASSWORD":   "",
+		"MQTT_BROKER_URL": "mqtt://broker.example",
+	})))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	out = logText(cfg)
+	for _, want := range []string{`mqtt_password=""`, "mqtt_broker_url=mqtt://REDACTED "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log output does not contain %s:\n%s", want, out)
+		}
+	}
+}
+
+func TestLogValueRedactsHandBuiltBrokerURL(t *testing.T) {
+	for _, url := range []string{"broker.example:1883", "mqtt://user:pw@[::1", "http://broker.example/x"} {
+		t.Run(url, func(t *testing.T) {
+			out := logText(config.Config{MQTTBrokerURL: url})
+			if strings.Contains(out, "broker.example") || !strings.Contains(out, "mqtt_broker_url=REDACTED ") {
+				t.Errorf("log output does not reduce %q to REDACTED:\n%s", url, out)
+			}
+		})
 	}
 }
