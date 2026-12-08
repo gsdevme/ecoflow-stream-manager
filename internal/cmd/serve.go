@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/modbus"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/poller"
@@ -86,7 +87,7 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		return err
 	}
 	log := newLogger(cfg, stderr)
-	log.InfoContext(ctx, "serve starting", "config", cfg)
+	log.InfoContext(ctx, "serve starting", "config", cfg, "version", buildinfo.Version)
 
 	var addr string
 	if cfg.Mode == config.ModeMock {
@@ -120,7 +121,7 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		hooks.OnServe(ln.Addr().String())
 	}
 
-	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{Mode: string(cfg.Mode), Started: time.Now()}), log)
+	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{Mode: string(cfg.Mode), Version: buildinfo.Version, Started: time.Now()}), log)
 	serveErr := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {

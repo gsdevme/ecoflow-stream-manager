@@ -29,6 +29,9 @@ type SnapshotSource interface {
 type Options struct {
 	// Mode is shown on the status page, such as "mock" or "live".
 	Mode string
+	// Version is the build's version, shown on the status page; empty shows
+	// a dash.
+	Version string
 	// Started is the process start time, from which uptime is shown.
 	Started time.Time
 	// Now is the clock; nil means [time.Now].

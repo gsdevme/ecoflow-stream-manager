@@ -190,3 +190,18 @@ func TestTypedLinkDownBanner(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildStatusViewVersion(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"v1.2.3", "v1.2.3"},
+		{"", "—"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.want, func(t *testing.T) {
+			v := buildStatusView(viewSnapshot(t, 5*time.Second), Options{Mode: "mock", Version: tc.in, Started: viewNow}, viewNow)
+			if v.Version != tc.want {
+				t.Errorf("Version = %q, want %q", v.Version, tc.want)
+			}
+		})
+	}
+}

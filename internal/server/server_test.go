@@ -27,11 +27,12 @@ type fakeSource struct{ snap *telemetry.Snapshot }
 // Snapshot returns the fixed snapshot.
 func (f fakeSource) Snapshot() *telemetry.Snapshot { return f.snap }
 
-// testOptions is the server options of every test: mock mode, started an
-// hour before t0, with the clock two seconds after t0.
+// testOptions is the server options of every test: mock mode, version
+// v9.9.9, started an hour before t0, with the clock two seconds after t0.
 func testOptions() server.Options {
 	return server.Options{
 		Mode:    "mock",
+		Version: "v9.9.9",
 		Started: t0.Add(-time.Hour),
 		Now:     func() time.Time { return t0.Add(2 * time.Second) },
 	}
@@ -254,5 +255,12 @@ func TestStatusShowsTypedAndRaw(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("body lacks %q", want)
 		}
+	}
+}
+
+func TestStatusShowsVersion(t *testing.T) {
+	body := statusPage(t, testSnapshot(t, nil))
+	if want := "<dt>Version</dt><dd>v9.9.9</dd>"; !strings.Contains(body, want) {
+		t.Errorf("status page lacks %q", want)
 	}
 }
