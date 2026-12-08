@@ -23,7 +23,7 @@ LDFLAGS := -X '$(MODULE)/internal/buildinfo.Version=$(VERSION)'
 GOLANGCI_LINT_VERSION := v2.13.2
 GOLANGCI_LINT         := $(BIN_DIR)/golangci-lint
 
-.PHONY: build vet test test-e2e lint fmt-check
+.PHONY: build vet test test-e2e lint fmt-check image
 
 ## build: compile the binary into ./bin, stamped with VERSION (default dev)
 build:
@@ -53,3 +53,8 @@ lint: $(GOLANGCI_LINT)
 fmt-check:
 	@files="$$(gofmt -l .)"; \
 	if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi
+
+## image: build the container image for this machine's platform, tagged
+## ecoflow-stream-manager:$(VERSION); it never pushes (releases publish from CI)
+image:
+	docker build --build-arg VERSION=$(VERSION) -t $(BINARY):$(VERSION) .

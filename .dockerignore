@@ -1,0 +1,26 @@
+# Keep the Docker build context to exactly what `go build ./cmd` needs.
+#
+# This is an allowlist: ignore everything, then re-include the build inputs.
+# A denylist has to name every file to keep out and silently misses the ones
+# nobody thought of: editor state such as .idea/, whose run configurations can
+# hold the device address, and any stray file added to the tree later.
+#
+# A new top-level build input (a directory or file outside go.mod, go.sum,
+# cmd/ and internal/) must be re-included here, or the image build fails.
+*
+
+# The module definition and its checksums.
+!go.mod
+!go.sum
+
+# Every Go package `go build ./cmd` compiles, including the only go:embed
+# input (internal/server/status.html.tmpl).
+!cmd
+!internal
+
+# Secrets last, so they have the final word. .env holds the real device
+# address and must never enter the build context, a build cache or an image
+# layer; .env.* goes too (the image needs no config file). The ** patterns
+# keep them out even inside the re-included directories above.
+**/.env
+**/.env.*
