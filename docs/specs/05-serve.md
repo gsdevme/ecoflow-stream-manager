@@ -55,7 +55,8 @@ In this order:
 
 1. Load the configuration; an invalid one fails with `serve: …`.
 2. Apply the two-key rule above.
-3. Build the logger and log `serve starting` with the redacted config.
+3. Build the logger and log `serve starting` with the redacted config and
+   the version (see [`06-container.md`](06-container.md#version)).
 4. In mock mode, start the mock device.
 5. Build the poller. Options it refuses, such as a `POLL_PACE` too long for
    the fast pass to fit `POLL_FAST_INTERVAL`, fail with `serve: poller: …`
@@ -117,8 +118,9 @@ consistent moment.
 Plain HTML from `html/template`, no JavaScript, with a meta refresh every
 fast interval (in whole seconds, at least 1). From top to bottom:
 
-- **Header**: mode, uptime, readiness (`ready` or `not ready: <reason>`, as
-  `/readyz` reports it) and the time the page was rendered.
+- **Header**: mode, version (`—` when empty), uptime, readiness (`ready` or
+  `not ready: <reason>`, as `/readyz` reports it) and the time the page was
+  rendered.
 - **Link**: state, since when, next retry, connections, reconnects, dial
   failures, reads, exceptions, timeouts, transport errors, slow reads, the
   slowest read (block, duration and when), and the last error with its time.
@@ -171,4 +173,5 @@ and `DEVICE_HOST`, the owner runs:
 
 and leaves it running for several days, watching the status page and the
 `hourly summary` lines as [`03-polling.md`](03-polling.md#the-owners-multi-day-run)
-describes.
+describes. To run the published image instead of a local build, see
+[`06-container.md`](06-container.md).

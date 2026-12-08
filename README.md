@@ -10,12 +10,13 @@ Modbus TCP only, never the EcoFlow cloud.
 
 | Target | What it does |
 |---|---|
-| `make build` | Compile the binary to `bin/ecoflow-stream-manager` |
+| `make build` | Compile the binary to `bin/ecoflow-stream-manager`, stamped with `VERSION` from the make command line, e.g. `make build VERSION=v0.2.0` (default `dev`) |
 | `make vet` | `go vet ./...` |
 | `make test` | Run every package's tests except the e2e suite |
 | `make test-e2e` | Run the end-to-end suite in `e2e/` |
 | `make lint` | Run golangci-lint, installing the pinned version into `bin/` on first use |
 | `make fmt-check` | Fail if any Go file needs `gofmt` |
+| `make image` | Build the container image `ecoflow-stream-manager:$(VERSION)` for this machine |
 
 ## Mock and live
 
@@ -78,10 +79,29 @@ only. From the repo root, with `.env` holding `MODE=live` and `DEVICE_HOST`:
 
 The page is unauthenticated and, by default (`HTTP_ADDR=:8080`), listens on
 all interfaces; set `HTTP_ADDR=127.0.0.1:8080` to keep it on the machine.
+`--version` prints the build's version, which the status page and the
+`serve starting` log line also show.
 Polling, telemetry and the HTTP surface are specified in
 [`docs/specs/03-polling.md`](docs/specs/03-polling.md),
 [`docs/specs/04-telemetry.md`](docs/specs/04-telemetry.md) and
 [`docs/specs/05-serve.md`](docs/specs/05-serve.md).
+
+## Container image
+
+`serve` is packaged as `ghcr.io/gsdevme/ecoflow-stream-manager` (distroless,
+non-root, `linux/amd64` and `linux/arm64`). Releases publish it, tagged
+`vX.Y.Z` and `latest`. The image runs in mock mode by default, so a local
+build needs no device:
+
+```sh
+make image
+docker run --rm -p 8080:8080 ecoflow-stream-manager:dev
+```
+
+Polling the real device from a container needs `MODE=live`, `DEVICE_HOST`
+and the command `serve --live`. Defaults, configuration, publishing and the
+reference deployment shape are in
+[`docs/specs/06-container.md`](docs/specs/06-container.md).
 
 ## Specs
 
@@ -97,5 +117,8 @@ Polling, telemetry and the HTTP surface are specified in
   the typed core, the snapshot and readiness.
 - [`docs/specs/05-serve.md`](docs/specs/05-serve.md): the `serve` command,
   its configuration, endpoints and status page.
+- [`docs/specs/06-container.md`](docs/specs/06-container.md): the container
+  image, its defaults, build and publishing, and the reference deployment
+  shape.
 - [`docs/specs/REQUIREMENTS.md`](docs/specs/REQUIREMENTS.md): requirement IDs
   with pointers to the code.

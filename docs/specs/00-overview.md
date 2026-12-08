@@ -13,9 +13,10 @@ This page says what exists today and what does not. Requirement IDs live in
   command tree, `godotenv` to load `.env`). `make build`, `vet`, `test`,
   `test-e2e`, `lint` and `fmt-check`, and a CI workflow that runs all of them
   on every pull request to `master` and again on every push to `master`, in
-  mock mode. After the checks pass on `master`, release-please maintains a
-  Release PR; merging it cuts the version tag, the GitHub Release and the
-  changelog entry.
+  mock mode; on every pull request CI also builds the container image,
+  without pushing it. After the checks pass on `master`, release-please
+  maintains a Release PR; merging it cuts the version tag, the GitHub
+  Release and the changelog entry.
 - **Configuration** (`internal/config`). Environment variables listed in
   `.env.dist`. `MODE` is `mock` by default; `live` needs the device host. The
   device host is printed as `REDACTED` wherever a config is logged or
@@ -51,6 +52,11 @@ This page says what exists today and what does not. Requirement IDs live in
   and a read-only HTTP server: a status page at `/`, `/healthz` and
   `/readyz`. In mock mode it polls the mock device; polling the real device
   needs `MODE=live` and `--live` together. See [`05-serve.md`](05-serve.md).
+- **Container image.** `serve` packaged on distroless, non-root, `MODE=mock`
+  by default, published to `ghcr.io/gsdevme/ecoflow-stream-manager`
+  (`linux/amd64`, `linux/arm64`) on each release; the version shows in
+  `--version`, the start-up log and the status page. See
+  [`06-container.md`](06-container.md).
 
 ## What does not exist yet
 
@@ -58,12 +64,12 @@ This page says what exists today and what does not. Requirement IDs live in
 - A JSON view of the reading.
 - Any control of the device: settings, limits, control point, heartbeat. No
   code writes a register.
-- Container images, published build artefacts and version stamping in the
-  binary. Releases are tags and GitHub Releases only.
+- Deployment manifests: the deployment lives in the owner's infrastructure
+  repository.
 
 ## What comes next
 
-The owner runs `serve --live` for several days to see whether stalls and
-reconnects occur on this unit. The next design adds MQTT publishing with Home
-Assistant discovery, built on the typed core; control of the device comes
-after that.
+The owner runs the published image with `serve --live` in the homelab for
+several days to see whether stalls and reconnects occur on this unit. The
+next design adds MQTT publishing with Home Assistant discovery, built on the
+typed core; control of the device comes after that.
