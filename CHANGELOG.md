@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0](https://github.com/gsdevme/ecoflow-stream-manager/compare/v0.2.0...v0.3.0) (2026-12-09)
+
+
+### Features
+
+* **cmd:** publish to MQTT from serve ([259d291](https://github.com/gsdevme/ecoflow-stream-manager/commit/259d291a3905fbd162fa4fd4094f16657d6f7bb3))
+* **config:** add the MQTT and Home Assistant variables ([93fbd4a](https://github.com/gsdevme/ecoflow-stream-manager/commit/93fbd4a975c06b3efe52f399f48995cea216e7ce))
+* **homeassistant:** build discovery, state and availability payloads ([761570a](https://github.com/gsdevme/ecoflow-stream-manager/commit/761570a2f0e9d6dcce02d730ff18d223ac528f59))
+* **mqtt:** add the autopaho broker client ([7f9f2f8](https://github.com/gsdevme/ecoflow-stream-manager/commit/7f9f2f88325aec12cf76a416dbf96f2a24dbe431))
+* **publisher:** publish discovery, availability and state ([3807e55](https://github.com/gsdevme/ecoflow-stream-manager/commit/3807e551c52eb5628fe0e2a8d544b8cf74b5e6f8))
+* **server:** show MQTT status and AC output labels on the page ([9ebabb6](https://github.com/gsdevme/ecoflow-stream-manager/commit/9ebabb601eb73cde3d7eeb89664828c19f74f35d))
+* **telemetry:** derive a device ID from the serial number ([471bc9d](https://github.com/gsdevme/ecoflow-stream-manager/commit/471bc9d59a2a1a80c122190d23a55e60e49d1711))
+
 ## [0.2.0](https://github.com/gsdevme/ecoflow-stream-manager/compare/v0.1.0...v0.2.0) (2026-12-08)
 
 
