@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Repo root: `/Users/gavin/GolandProjects/ecoflow-stream-manager`. Sibling (read-only source): `/Users/gavin/GolandProjects/solis-inverter-manager`. Never modify the sibling.
+- Commands run from the repo root; paths are repo-relative. Sibling (read-only source): `../solis-inverter-manager`. Never modify the sibling.
 - Use absolute paths in Bash; do not `cd`.
 - Branch is `master`. Do not create a branch, do not push.
 - **Tasks 1 to 3 do not commit.** The spec requires one commit, made in Task 4.
@@ -60,10 +60,10 @@ coverage.out
 
 - [ ] **Step 2: Verify the ignore rules**
 
-Run: `git -C /Users/gavin/GolandProjects/ecoflow-stream-manager check-ignore -v .env .claude/worktrees/x .superpowers/sdd/progress.md bin/app`
+Run: `git check-ignore -v .env .claude/worktrees/x .superpowers/sdd/progress.md bin/app`
 Expected: four lines, one per path.
 
-Run: `git -C /Users/gavin/GolandProjects/ecoflow-stream-manager check-ignore .env.dist .claude/settings.json docs/superpowers/plans/x.md; echo "exit=$?"`
+Run: `git check-ignore .env.dist .claude/settings.json docs/superpowers/plans/x.md; echo "exit=$?"`
 Expected: no paths printed, `exit=1`.
 
 - [ ] **Step 3: Write `.claude/settings.json`** with this content:
@@ -133,10 +133,10 @@ Before saving, check the rule and hook syntax against current Claude Code settin
 
 - [ ] **Step 4: Verify the file parses and the sensitive commands are absent**
 
-Run: `jq -e '.permissions.allow | length' /Users/gavin/GolandProjects/ecoflow-stream-manager/.claude/settings.json`
+Run: `jq -e '.permissions.allow | length' .claude/settings.json`
 Expected: `31`
 
-Run: `jq -r '.permissions.allow[]' /Users/gavin/GolandProjects/ecoflow-stream-manager/.claude/settings.json | grep -E 'commit|push|pr (create|merge)|go (install|get)'; echo "exit=$?"`
+Run: `jq -r '.permissions.allow[]' .claude/settings.json | grep -E 'commit|push|pr (create|merge)|go (install|get)'; echo "exit=$?"`
 Expected: no rules printed, `exit=1`.
 
 - [ ] **Step 5: Verify the hook command against four inputs.** Work in the session scratchpad, not the repo. Extract the command with
@@ -162,7 +162,7 @@ Delete the scratch files afterwards.
 - Create: `.claude/commands/spec-reconcile.md`
 - Create: `.claude/agents/go-http-pattern-planner.md`
 
-Source for each is the same relative path under `/Users/gavin/GolandProjects/solis-inverter-manager/`.
+Source for each is the same relative path under `../solis-inverter-manager/`.
 
 **Interfaces:**
 - Produces: skill names `go-1.27`, `effective-go`, `home-assistant-mqtt-discovery`; command `/spec-reconcile`; agent `go-http-pattern-planner`. Task 3 refers to them by these exact names.
@@ -182,12 +182,12 @@ Source for each is the same relative path under `/Users/gavin/GolandProjects/sol
 
 - [ ] **Step 5: Verify nothing sibling-specific is left**
 
-Run: `grep -rinE 'solis|modbus|register|inverter|solarman|amps|rhi-' /Users/gavin/GolandProjects/ecoflow-stream-manager/.claude; echo "exit=$?"`
+Run: `grep -rinE 'solis|modbus|register|inverter|solarman|amps|rhi-' .claude; echo "exit=$?"`
 Expected: no lines printed, `exit=1`. (If `register` appears in a legitimately general sense, for example "register a handler", reword it so the check stays strict.)
 
 - [ ] **Step 6: Verify frontmatter survived**
 
-Run: `head -5 /Users/gavin/GolandProjects/ecoflow-stream-manager/.claude/skills/*/SKILL.md /Users/gavin/GolandProjects/ecoflow-stream-manager/.claude/commands/spec-reconcile.md /Users/gavin/GolandProjects/ecoflow-stream-manager/.claude/agents/go-http-pattern-planner.md`
+Run: `head -5 .claude/skills/*/SKILL.md .claude/commands/spec-reconcile.md .claude/agents/go-http-pattern-planner.md`
 Expected: each file opens with `---` and has a `description:` line; the three skills and the agent also have `name:` matching the Interfaces block.
 
 ---
@@ -212,18 +212,18 @@ Expected: each file opens with `---` and has a `description:` line; the three sk
 
 - [ ] **Step 2: Verify structure and the no-status rule**
 
-Run: `grep -c '^## ' /Users/gavin/GolandProjects/ecoflow-stream-manager/CLAUDE.md`
+Run: `grep -c '^## ' CLAUDE.md`
 Expected: `7`
 
-Run: `wc -l < /Users/gavin/GolandProjects/ecoflow-stream-manager/CLAUDE.md`
+Run: `wc -l < CLAUDE.md`
 Expected: 90 or fewer.
 
-Run: `grep -niE 'v[0-9]+\.[0-9]+\.[0-9]+|in progress|current status|latest release' /Users/gavin/GolandProjects/ecoflow-stream-manager/CLAUDE.md; echo "exit=$?"`
+Run: `grep -niE 'v[0-9]+\.[0-9]+\.[0-9]+|in progress|current status|latest release' CLAUDE.md; echo "exit=$?"`
 Expected: no lines printed, `exit=1`.
 
 - [ ] **Step 3: Verify every name it cites exists** (run after Task 2 has finished)
 
-Run: `for n in go-1.27 effective-go home-assistant-mqtt-discovery spec-reconcile go-http-pattern-planner; do grep -q -- "$n" /Users/gavin/GolandProjects/ecoflow-stream-manager/CLAUDE.md && echo "ok $n" || echo "MISSING $n"; done`
+Run: `for n in go-1.27 effective-go home-assistant-mqtt-discovery spec-reconcile go-http-pattern-planner; do grep -q -- "$n" CLAUDE.md && echo "ok $n" || echo "MISSING $n"; done`
 Expected: five `ok` lines.
 
 ---
@@ -238,7 +238,7 @@ Expected: five `ok` lines.
 
 - [ ] **Step 1: Confirm the file set**
 
-Run: `git -C /Users/gavin/GolandProjects/ecoflow-stream-manager status --short --untracked-files=all`
+Run: `git status --short --untracked-files=all`
 Expected: exactly these ten untracked paths and nothing else:
 
 ```
@@ -258,21 +258,21 @@ docs/superpowers/specs/2026-12-05-agent-workflow-setup-design.md
 
 - [ ] **Step 3: Confirm the sibling is untouched**
 
-Run: `git -C /Users/gavin/GolandProjects/solis-inverter-manager status --short`
+Run: `git -C ../solis-inverter-manager status --short`
 Expected: same output as before the work started (record it at the start of Task 2 if executing in one session).
 
 - [ ] **Step 4: Commit** (this prompts for approval by design)
 
 ```bash
-git -C /Users/gavin/GolandProjects/ecoflow-stream-manager add .gitignore CLAUDE.md .claude docs/superpowers
-git -C /Users/gavin/GolandProjects/ecoflow-stream-manager commit -m "build: add agent workflow configuration" -m "Add project-level Claude Code configuration for the superpowers flow: CLAUDE.md, a permission allowlist with a gofmt hook, Go and Home Assistant discovery skills, the spec-reconcile command and the HTTP pattern planner agent, carried over from solis-inverter-manager with device specifics removed. Design and plan are under docs/superpowers/."
+git add .gitignore CLAUDE.md .claude docs/superpowers
+git commit -m "build: add agent workflow configuration" -m "Add project-level Claude Code configuration for the superpowers flow: CLAUDE.md, a permission allowlist with a gofmt hook, Go and Home Assistant discovery skills, the spec-reconcile command and the HTTP pattern planner agent, carried over from solis-inverter-manager with device specifics removed. Design and plan are under docs/superpowers/."
 ```
 
 Append the attribution trailer the session specifies. Do not push.
 
 - [ ] **Step 5: Verify**
 
-Run: `git -C /Users/gavin/GolandProjects/ecoflow-stream-manager log --oneline; git -C /Users/gavin/GolandProjects/ecoflow-stream-manager status --short`
+Run: `git log --oneline; git status --short`
 Expected: one commit, `build: add agent workflow configuration`; clean status.
 
 - [ ] **Step 6: Tell the owner what only a fresh session can prove**: that `/spec-reconcile`, the three skills and the `go-http-pattern-planner` agent are listed, and that editing a `.go` file triggers the hook. Settings and skills are loaded at session start, so this cannot be checked from the session that created them.
