@@ -22,6 +22,7 @@ this file in the same change as the behaviour.
 | `DP` | Deployment: container image, build context and image publishing |
 | `MQ` | MQTT: the broker client, the publisher service, the publish loop and its status |
 | `HA` | Home Assistant payloads: entities, topics, discovery, state and availability |
+| `CT` | Device control: the plan, its validation, the store, recovery and the plan document |
 | `MD` | The behavioural mock device: simulation, watchdog, ramp, exclusive mode, `mock-device` |
 
 ## SC — Scaffolding
@@ -219,6 +220,19 @@ this file in the same change as the behaviour.
 - **REQ-HA-08** The six lifetime energy counters are `device_class: energy`, `state_class: total_increasing`, `kWh`, with no `last_reset`. → `internal/homeassistant/entities.go`
 - **REQ-HA-09** No topic, payload or unique ID contains the serial number, full or masked; the device ID is the only identifier. → `internal/homeassistant/discovery.go`
 - **REQ-HA-10** The package is pure: no I/O, no clock, no goroutines, and imports no internal package but `telemetry` and `stream`. → `internal/homeassistant/doc.go`
+
+## CT — Control
+
+- **REQ-CT-01** A plan command is at most 16384 bytes and is decoded with `encoding/json/v2` rejecting unknown members, case-mismatched names, duplicate names, invalid UTF-8 and trailing data: a JSON object with only `windows`, each window with only `mode`, `power`, `from` and `until`. → `internal/control/plan.go`
+- **REQ-CT-02** `mode` is `charge` or `discharge`; `power` is a whole number of watts, not negative, at most `CONTROL_MAX_CHARGE_POWER` or `CONTROL_MAX_DISCHARGE_POWER` for its mode as sent, then rounded towards zero to a multiple of 50; 0 is allowed. → `internal/control/plan.go`
+- **REQ-CT-03** `until` is required and `from` optional, both RFC 3339 with an offset, normalised to UTC and truncated to the whole second before any other rule, `from` before `until`; windows that have ended or end within 60 s are dropped, not rejected, and if none remain the result is the empty plan; of the rest, a missing or past `from` is now, `until` is at most 48 h ahead, each lasts at least 60 s from `max(from, now)`, at most 48 windows are sent, and windows are sorted and may touch but not overlap. → `internal/control/plan.go`
+- **REQ-CT-04** A command is accepted or rejected whole with the first failing rule's fixed reason (at most 200 characters); an accepted plan replaces the current one, `{"windows":[]}` cancels it, a rejection keeps it and is recorded with its time, and an identical plan keeps the current revision and window IDs, a current window in its last 60 s counting as identical when the command re-sent it; a changed plan that re-sent such a window unchanged carries it into the new revision, unless a new window overlaps it, so it runs to its end. → `internal/control/store.go`
+- **REQ-CT-05** Recovery decodes a retained plan document with the same options except that unknown top-level members are ignored, then applies the command rules (ended windows dropped, `from` clamped); a failing recovered plan is discarded whole and recorded as a rejection. → `internal/control/plan.go`
+- **REQ-CT-06** Recovery happens once per process and closes on a retained plan, an accepted command, or the bridge's `CloseRecovery` 5 s after the first fully granted subscribe; a refused subscribe makes it `unavailable` until a later grant; while not closed, `Want` holds nothing and no plan document is available. → `internal/control/store.go`
+- **REQ-CT-07** `Want(now)` is a pure function of the plan and now: hold exactly when a window contains now, target +power for charge and −power for discharge, the window's ID (0 for none), its end and the next boundary. → `internal/control/store.go`
+- **REQ-CT-08** The store swaps an immutable plan atomically, signals `Changed` through a 1-buffered channel without blocking, and every method that reads or changes plan state takes now; the package has no I/O, no goroutines and imports no internal package. → `internal/control/doc.go`
+- **REQ-CT-09** The plan document carries `revision`, `accepted_at`, `source`, the windows not yet ended, `active`, `rejected` and `control` (state and since) in a fixed field order, so equal views encode to equal bytes. → `internal/control/document.go`
+- **REQ-CT-10** The plan document's `control` block carries `last_release_reason` and `last_release_at`, both `null` until the first release in this process; they are never read back by recovery. → `internal/control/document.go`
 
 ## MD — Mock device
 

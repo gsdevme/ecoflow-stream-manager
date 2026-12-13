@@ -1,0 +1,17 @@
+{
+  "revision": 3,
+  "accepted_at": "2026-12-13T12:00:05Z",
+  "source": "command",
+  "windows": [
+    {"mode": "charge", "power": 200, "from": "2026-12-13T12:00:05Z", "until": "2026-12-13T13:00:00Z"},
+    {"mode": "discharge", "power": 400, "from": "2026-12-13T15:00:00Z", "until": "2026-12-13T16:00:00Z"}
+  ],
+  "active": {"mode": "charge", "power": 200, "from": "2026-12-13T12:00:05Z", "until": "2026-12-13T13:00:00Z"},
+  "rejected": null,
+  "control": {
+    "state": "holding",
+    "since": "2026-12-13T12:00:12Z",
+    "last_release_reason": "start_up",
+    "last_release_at": "2026-12-13T11:58:40Z"
+  }
+}

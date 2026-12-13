@@ -1,0 +1,16 @@
+{
+  "revision": 2,
+  "accepted_at": "2026-12-13T11:30:00Z",
+  "source": "command",
+  "windows": [
+    {"mode": "discharge", "power": 400, "from": "2026-12-13T13:00:00Z", "until": "2026-12-13T14:00:00Z"}
+  ],
+  "active": null,
+  "rejected": {"at": "2026-12-13T11:45:00Z", "reason": "window 1: mode \"idle\" is not charge or discharge"},
+  "control": {
+    "state": "idle",
+    "since": "2026-12-13T11:00:00Z",
+    "last_release_reason": "window_ended",
+    "last_release_at": "2026-12-13T11:00:00Z"
+  }
+}

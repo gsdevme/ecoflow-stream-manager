@@ -1,0 +1,14 @@
+{
+  "revision": 0,
+  "accepted_at": null,
+  "source": "none",
+  "windows": [],
+  "active": null,
+  "rejected": null,
+  "control": {
+    "state": "idle",
+    "since": "2026-12-13T12:00:00Z",
+    "last_release_reason": null,
+    "last_release_at": null
+  }
+}
