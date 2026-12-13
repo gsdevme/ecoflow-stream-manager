@@ -1,8 +1,32 @@
 # 08 — Device control
 
-Home Assistant queues timed charge and discharge windows over MQTT, and the
-daemon applies them to the device over local Modbus TCP. This file grows with
-the feature and is completed at the end of the branch.
+With `CONTROL_ENABLED=true`, Home Assistant queues timed charge and
+discharge windows over MQTT, and `serve` applies them to the device over
+local Modbus TCP. The app's own schedule stays the everyday baseline; a
+window is a timed exception to it. The daemon holds the plan and runs it on
+its own clock: inside a window it sets the control point to the battery (1),
+writes the window's battery target and heartbeats every 20 s; at the
+window's end, on failure and at shutdown it releases (control point 0), and
+if it dies the device's own watchdog drops the override within about 65 s.
+Outside a window it holds no control and sends nothing. An accepted plan
+survives a Home Assistant outage, a broker blip and a daemon restart: the
+daemon recovers it from its own retained plan document, with no disk.
+Control is off by default; with it off no write method is reachable, nothing
+is subscribed and no control register is read.
+
+It writes only three registers, with function 06: `control_point` (45649,
+0 or 1), `battery_target_power` (45650, within ±2500 W) and `heartbeat`
+(40608, 1). It does not:
+
+- edit the app's schedule, which Modbus cannot reach;
+- write settings, limits, the backup reserve, SOC limits or any other
+  register;
+- use control points 2 to 4 (meter, inverter, grid port) or function 16;
+- offer `number`, `select` or `switch` entities that set the device
+  directly: the plan is the only way in, and the one button only cancels;
+- compare measured power with the target (no closed loop);
+- take commands over HTTP: the status page stays read-only;
+- open a second Modbus connection, or use the EcoFlow cloud.
 
 ## Package import rules
 
@@ -269,8 +293,8 @@ release fields.
 | `start_up` | the first cycle of the process found a non-zero control point |
 | `stale_override` | the first cycle after a reconnect found registers that do not match what the plan wants now (including "nothing") |
 | `fault` | the third consecutive failed write, or the third drop of the held control point in a window |
-| `target_not_held` | the device changed the target past the rewrite cap |
-| `shutdown` | the context ended |
+| `target_not_held` | the target read back other than the daemon's a third time in the window (after two rewrites), whatever the control point read |
+| `shutdown` | the context ended (usually seen only in the log: see Notes for the owner) |
 
 ## Reconcile
 
@@ -803,3 +827,253 @@ the server's clock), or `None queued.`
 
 No form, no JavaScript and no new route; every value, a rejection reason
 included, is escaped template text. `/readyz` ignores control entirely.
+
+## Home Assistant
+
+Discovery gives Home Assistant eight control entities, listed in
+[`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#control-entities):
+Control state, mode, power, until, plan, last rejection, Last release, and
+the Cancel plan button, which publishes `{"windows":[]}` on `plan/set`.
+With control off the republish pass removes them.
+
+In the examples below `ecoflow-stream` is the default `MQTT_TOPIC_PREFIX`
+and `<device id>` is the device ID shown on the status page.
+
+**Sending a plan.** Keep the plan in one script that builds and publishes
+it:
+
+```yaml
+script:
+  ecoflow_send_plan:
+    alias: EcoFlow send plan
+    sequence:
+      - action: mqtt.publish
+        data:
+          topic: ecoflow-stream/<device id>/plan/set
+          qos: 1
+          retain: false
+          payload: >-
+            {"windows":[
+              {"mode":"charge","power":200,"until":"{{ today_at('13:00') | as_utc | as_timestamp | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}"}
+            ]}
+```
+
+Never publish a command retained: the daemon ignores a retained message on
+`plan/set` with a warning. Keeping the plan's source in a script rather than
+an `input_text` avoids the 255-character limit of `input_text`.
+
+**The re-send automation.** A command sent while the daemon is down is lost
+(the broker keeps no session and the command is not retained), so run the
+script whenever the bridge comes back:
+
+```yaml
+automation:
+  - alias: EcoFlow re-send plan when the daemon is back
+    triggers:
+      - trigger: mqtt
+        topic: ecoflow-stream/<device id>/availability
+        payload: online
+    actions:
+      - action: script.turn_on
+        target:
+          entity_id: script.ecoflow_send_plan
+```
+
+The daemon publishes bridge `online` on a connection only after its
+subscribe step has finished, so a re-send is never lost to a subscription
+that does not exist yet. A re-send of the same plan is a no-op in the
+daemon: same revision, no write, and windows that ended while it was down
+are dropped, not rejected.
+
+## Logging
+
+Fixed messages, with no device or broker address; plans are logged as a
+summary, never in full.
+
+| Message | Level | Keys | When |
+|---|---|---|---|
+| `control on` | Info | `max_charge_w`, `max_discharge_w` | start-up, control on |
+| `control plan accepted` | Info | `revision`, `windows`, `active` | a command changed the plan |
+| `control plan unchanged` | Debug | `revision` | an identical re-send |
+| `control plan rejected` | Warn | `reason`, `bytes` | a command failed validation |
+| `control plan command retained; ignored` | Warn | — | a retained message on `plan/set` |
+| `control plan recovered` | Info | `revision`, `windows` | recovery took a retained plan |
+| `control plan recovery discarded` | Warn | `reason` | the retained plan failed validation |
+| `control plan recovery: none` | Info | — | the 5 s grace closed recovery with no retained plan; mock mode's start-up close |
+| `control plan recovery unavailable` | Error | `topic` | a subscribe failed while recovery was not closed; once per failure streak |
+| `control take` | Info | `target_w`, `until` | control point written to 1 |
+| `control target` | Info | `target_w` | target rewritten while holding |
+| `control release` | Info | `reason` (a release reason above) | control point written to 0, the shutdown release included |
+| `control target changed by device` | Warn | `want_w`, `got_w`, `rewrites` | a target read back other than the daemon's |
+| `control write failed` | Warn | `register`, `streak`, `err` | each failed write |
+| `control fault` | Error | `streak`, `err` | the third consecutive failure, or the third drop in a window |
+| `control fault cleared` | Info | — | the wanted window changed |
+| `control heartbeat` | Debug | — | each acknowledged heartbeat |
+| `control connection cannot write` | Error | — | once, control on with a connection that cannot write |
+| `control shutdown release failed; device reverts within about 65 s` | Warn | `err` | the shutdown release failed |
+| `mqtt subscribe refused` | Warn | `topic`, `reason_code` | a SUBACK refusal, one line per refused topic |
+| `mqtt subscribe failed` | Warn | `err` | a SUBSCRIBE that got no SUBACK within 5 s or failed outright |
+
+## Failure modes
+
+| Failure | What happens |
+|---|---|
+| Daemon crashes or is killed mid-window | Heartbeats stop; the device drops the override within 61 to 66 s and resumes the app's schedule. On restart the first cycle releases the stale control point (`start_up`) before any heartbeat; a still-open recovered window is taken again. |
+| Graceful stop mid-window | The poller releases (`shutdown`) within `DEVICE_TIMEOUT` + 3 s; if that fails, the watchdog reverts the device within about 65 s. |
+| Device unreachable mid-window | The poller backs off and redials; the override lapses by watchdog if the outage passes 60 s; on reconnect the cycle resumes only if the registers match what the plan wants now, and otherwise releases (`stale_override`) before any heartbeat. |
+| Device refuses writes ("View only", or any exception) | Each write fails with an exception and is retried 5 s, then 10 s later; no heartbeat while a write is owed; `fault` on the third, about 15 s after the first. A release, if the control point is non-zero, keeps being retried. |
+| Control point will not stick | Counted as a failed write; `fault` on the third consecutive failure, or on the third drop of a held control point in a window, whatever the streak. |
+| Device changes or does not keep a target the daemon wrote | Whatever the control point reads: Warn and a rewrite, at most 2 per window; the third time the window is given up without a fault: released with `target_not_held` if the control point is non-zero, state `idle` with reason `target not held` until the window changes. |
+| Broker refuses a subscription, or sends no SUBACK | Logged `mqtt subscribe refused` or `mqtt subscribe failed`. While recovery is open: recovery `unavailable`, a pending 5 s grace is stopped (only a granted subscribe can close recovery with no plan), no plan document is published and control holds nothing; an accepted command still closes recovery. After recovery has closed, the current plan keeps running but no new command arrives. The readings keep publishing; the subscribe is retried every 5 minutes and on reconnect. |
+| Wall-clock step on the host | Window boundaries move with the wall clock; the control wake is capped at 5 minutes (20 s while holding), which bounds how late a start or end is seen. |
+| Broker down or Home Assistant down | The accepted plan keeps running on the daemon's clock; plan state reaches Home Assistant on reconnect. |
+| Cancel sent while the daemon is down | Lost (session expiry 0, command not retained); the daemon recovers the old plan; the re-send automation sends the current plan once the bridge is back online. |
+| Broker loses retained messages | Recovery finds none; the device stays on the app's schedule until Home Assistant re-sends. |
+| Forged retained plan or command | Treated as a command: validated with the same caps and limits; only the three registers can be touched. Broker permissions are the defence (Security). |
+| Clock wrong on the daemon's host | Windows run at the wrong wall-clock time. The daemon uses its own clock, never the device's `utc_time`; the host must be NTP-synchronised. |
+| Battery at the backup reserve or an SOC limit | Untested. The daemon does not compare measured power with the target; the status page shows both. |
+| Two daemons during a deploy | They starve each other's Modbus reads and fight over one broker session. The deployment must stop the old container first (`Recreate`). |
+
+## Security
+
+- **Who may command the device.** Anyone who can publish to
+  `<base>/plan/set`, or plant a retained `<base>/plan`, can command it.
+  MQTT 5 carries no authenticated publisher identity, so the daemon cannot
+  tell who sent a message. Restricting who may publish (only Home
+  Assistant's user on `plan/set`, only the daemon's user on `plan`) is a
+  deployment change on the broker, recommended before enabling control.
+  TLS is recommended.
+- **What a command can do** is bounded in the daemon: two power caps, 48
+  windows, 48 h ahead, 60 s minimum, three writable registers with value
+  checks in the dial adapter, no settings, limits, reserve or schedule.
+- **No secret in a plan.** Plans and rejections are logged as summaries and
+  shown on the unauthenticated status page; they reveal the owner's
+  intentions, not credentials.
+- **No new HTTP surface.** The page stays read-only: no form, no
+  JavaScript, no new route.
+- **The mock device listens on loopback only**, including `mock-device`.
+- **Agents never write to the real device.** The live checklist below is run
+  by the owner; agents prepare commands and hand them over.
+
+## Notes for the owner
+
+Accepted risks:
+
+- **The 5 s recovery grace** could, on a very slow broker that delivers the
+  retained plan more than 5 s after the SUBACK, let the daemon close
+  recovery with no plan and then publish an empty plan document over the
+  retained one. Brokers send retained messages straight after the SUBACK on
+  the same connection, so this is not expected; the re-send automation
+  would restore the plan.
+- **A charge or discharge below 50 W rounds to 0 W**, which still takes
+  control and holds the battery idle for that window, suppressing the app's
+  schedule (a scheduled charge included) until the window ends.
+- **An identical re-send does not clear a fault**, since it keeps the window
+  IDs. To retry a faulted window, send a changed plan, or cancel and then
+  re-send.
+- **With slow but successful requests near the 10 s cap**, a target change
+  held back by the 30 s floor can let the override lapse to the app's
+  schedule for a few seconds before the new target is heartbeated (see
+  Watchdog margin). With measured response times this does not happen.
+- **A restart mid-window** drops the override for a few seconds (start-up
+  always releases), then a recovered window is taken again.
+- **`shutdown` usually appears only in the log.** The shutdown release runs
+  while the MQTT teardown publishes `offline`, so no plan document carries
+  it; Last release in Home Assistant keeps its previous value, and the next
+  process starts with no last release.
+
+## Untested on the device
+
+The control probe recorded in `01-register-map.md` measured the watchdog,
+the release and the sign of the target with control point 1 at small
+powers. Not tested, all for the owner's later checklist:
+
+- control points 2 to 4 (never written by the daemon);
+- powers above 150 W;
+- function 16 (not used);
+- behaviour at the backup reserve and the SOC limits;
+- what "View only" access returns for a write;
+- which exception a write to a read-only register returns, to align the
+  mock's exception 02.
+
+## Dependencies outside the daemon
+
+- **Broker permissions.** Only Home Assistant's user may publish to
+  `<base>/plan/set`, only the daemon's user to `<base>/plan`. This is the
+  owner's deployment change on the broker.
+- **Stop grace period** of at least 20 s, 30 s recommended (see
+  [`06-container.md`](06-container.md#configuration)): the device is
+  released by 13 s and the whole shutdown takes at most 20 s at the 10 s
+  `DEVICE_TIMEOUT` cap.
+- **No overlap on deploy.** The old container stops before the new one
+  starts (`Recreate`): the device serves one Modbus client and the broker
+  one session per client ID.
+- **The Home Assistant re-send automation** above.
+- **NTP on the host**, since windows run on the daemon's clock.
+
+## The owner's live checklist
+
+Run by the owner only, after the release that contains device control.
+Agents never run these commands, nor anything with `MODE=live`; they
+prepare commands and hand them over. Each command below is a line for the
+owner to run with the `!` prefix in the Claude Code prompt, or in their own
+terminal; placeholders only:
+
+- `<broker>`: the broker's host;
+- `<topic prefix>/<device id>`: `MQTT_TOPIC_PREFIX` (default
+  `ecoflow-stream`) and the device ID shown on the status page;
+- `<now + 3 min, RFC 3339>`: a UTC time such as `2026-12-13T12:03:00Z`.
+
+With the broker permissions in place, `mosquitto_pub` must publish as a
+user allowed on `plan/set` (add `-u <user> -P <password>`; typing a
+password in your own terminal rather than the prompt keeps it out of the
+session), or send the same payload from Home Assistant with the
+`mqtt.publish` action.
+
+Before starting: the deployment uses `Recreate`; its stop grace period is
+at least 20 s (30 s recommended, as `06-container.md` says); the broker
+restricts who may publish to the plan topics; and `CONTROL_ENABLED=true` is
+set in the deployment.
+
+1. **Start.** The log shows `control on` with the caps; the status page's
+   Control section reads `idle`, plan `none`; Home Assistant shows the
+   eight control entities, Control state `idle`, Control plan 0, Last
+   release unknown (or `start_up` if a stale override was cleared).
+2. **One 150 W window.** Send a three-minute charge window:
+
+   ```
+   ! mosquitto_pub -h <broker> -q 1 -t '<topic prefix>/<device id>/plan/set' -m '{"windows":[{"mode":"charge","power":150,"until":"<now + 3 min, RFC 3339>"}]}'
+   ```
+
+   Check: `control plan accepted` and `control take` in the log; the
+   retained plan on `<topic prefix>/<device id>/plan`:
+
+   ```
+   ! mosquitto_sub -h <broker> -v -C 1 -t '<topic prefix>/<device id>/plan'
+   ```
+
+   Control state `holding`; `battery_power` about +150 W within 10 s;
+   heartbeat age under 20 s on the page.
+3. **Release at the end.** At `until`: `control release` with reason
+   `window_ended`, and Last release `window_ended` in Home Assistant and on
+   the page; `battery_power` back to the app's schedule within about 6 s;
+   Control state `idle`.
+4. **Release on shutdown.** Start a ten-minute window, then stop the
+   deployment. The log shows `control release` with reason `shutdown`; the
+   device is back on its schedule within about 10 s.
+5. **Fallback when killed.** Start a window, then kill the process without
+   a grace period. The device drops the override within about 65 s. On the
+   next start the log shows `control release` with reason `start_up` before
+   any heartbeat, then `control plan recovered` and a new `control take` if
+   the window is still open.
+6. **Cancel.** Start a window and press Cancel plan in Home Assistant: a
+   release within one cycle, Last release `plan_changed`.
+7. **Rejection.** With the default 1000 W charge cap, send a charge window
+   of 1200 W: Control last rejection reads
+   `window 1: charge power 1200 W is over the 1000 W limit`; the current
+   plan is unchanged.
+
+Later, also owner-run: powers above 150 W up to the caps; behaviour at the
+backup reserve and the SOC limits; "View only" access (expect `fault` about
+15 s after the first refused write, and no override); and the exception a
+write to a read-only register returns, to align the mock.

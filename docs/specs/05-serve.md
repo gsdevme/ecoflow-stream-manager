@@ -2,8 +2,12 @@
 
 `serve` runs the poller (see [`03-polling.md`](03-polling.md)) and a
 read-only HTTP server with a status page, a liveness probe and a readiness
-probe, until it is interrupted. It only reads: the poller sends function 03
-only, and the HTTP server takes no request bodies and changes nothing.
+probe, until it is interrupted. The poller reads with function 03, and the
+HTTP server takes no request bodies and changes nothing. With
+`CONTROL_ENABLED=true` it also takes timed charge and discharge windows from
+the MQTT plan topic and the poller writes the three control registers (see
+[`08-device-control.md`](08-device-control.md)); with control off nothing
+writes to the device.
 
 ```
 ecoflow-stream-manager serve [--live]

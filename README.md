@@ -3,9 +3,11 @@
 A Go daemon that bridges an EcoFlow STREAM system (the Stream AC 5000) to
 MQTT with Home Assistant autodiscovery: a `capture` command that confirms the
 register map, and a `serve` command that polls the device, shows the latest
-reading on a status page and publishes it to an MQTT broker. It reads the
-device only and controls nothing yet. It talks to the device over local
-Modbus TCP only, never the EcoFlow cloud.
+reading on a status page and publishes it to an MQTT broker. With
+`CONTROL_ENABLED=true`, `serve` also applies timed charge and discharge
+windows that Home Assistant sends over MQTT; otherwise it only reads the
+device. It talks to the device over local Modbus TCP only, never the
+EcoFlow cloud.
 
 ## Make targets
 
@@ -111,6 +113,34 @@ consumption and return only if nothing else in the house draws from or feeds
 the grid. Topics, entities, payloads and availability are in
 [`docs/specs/07-mqtt-home-assistant.md`](docs/specs/07-mqtt-home-assistant.md).
 
+## Device control
+
+`CONTROL_ENABLED` (default `false`) turns on device control. Home Assistant
+publishes a plan of up to 48 timed windows, each `charge` or `discharge` at
+a power with an end time, on `<MQTT_TOPIC_PREFIX>/<device id>/plan/set`;
+plans come only over MQTT, never over HTTP. `serve` runs the plan on its own
+clock and writes only the control point, the battery target and the
+heartbeat, holding control only inside a window and releasing it at the
+window's end, on failure and at shutdown; if the daemon dies, the device's
+watchdog drops the override within about 65 s. A window above
+`CONTROL_MAX_CHARGE_POWER` (default 1000 W) or
+`CONTROL_MAX_DISCHARGE_POWER` (default 800 W) is rejected, never reduced.
+Home Assistant gets eight control entities, among them a Cancel plan
+button, and the status page a read-only Control section. In live mode
+control needs `MQTT_BROKER_URL`; in mock mode it runs against a behavioural
+simulator of the device. `mock-device` serves that simulator on loopback on
+its own:
+
+```sh
+make build
+./bin/ecoflow-stream-manager mock-device --listen 127.0.0.1:5020
+```
+
+Restrict who may publish to the plan topics on the broker before enabling
+control. The plan format, reconcile rules, Home Assistant examples, failure
+modes and the owner's live checklist are in
+[`docs/specs/08-device-control.md`](docs/specs/08-device-control.md).
+
 ## Container image
 
 `serve` is packaged as `ghcr.io/gsdevme/ecoflow-stream-manager` (distroless,
@@ -148,5 +178,8 @@ reference deployment shape are in
 - [`docs/specs/07-mqtt-home-assistant.md`](docs/specs/07-mqtt-home-assistant.md):
   MQTT topics, Home Assistant entities and payloads, availability, the broker
   client, and testing against a broker.
+- [`docs/specs/08-device-control.md`](docs/specs/08-device-control.md): device
+  control: the plan, reconcile in the poll loop, the mock device simulator,
+  Home Assistant examples, failure modes and the owner's live checklist.
 - [`docs/specs/REQUIREMENTS.md`](docs/specs/REQUIREMENTS.md): requirement IDs
   with pointers to the code.

@@ -74,6 +74,27 @@ Publishing to MQTT needs `MQTT_BROKER_URL` in live mode, and usually
 `MQTT_USERNAME` and `MQTT_PASSWORD`; see
 [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#configuration).
 
+**Device control** is off by default. `CONTROL_ENABLED=true` turns it on,
+with `CONTROL_MAX_CHARGE_POWER` (default 1000 W) and
+`CONTROL_MAX_DISCHARGE_POWER` (default 800 W) as the caps; in live mode it
+also needs `MQTT_BROKER_URL`, and `DEVICE_TIMEOUT` at most 10 s (see
+[`08-device-control.md`](08-device-control.md#configuration)). Before
+enabling it:
+
+- **Broker permissions.** Anyone who can publish to `<base>/plan/set`, or
+  plant a retained `<base>/plan`, can command the device (`<base>` is
+  `<MQTT_TOPIC_PREFIX>/<device id>`). Restrict the broker so only Home
+  Assistant's user may publish to `<base>/plan/set` and only the daemon's
+  user to `<base>/plan`; TLS is recommended.
+- **Stop grace period** of at least 20 s, 30 s recommended (see below): at
+  the 10 s `DEVICE_TIMEOUT` cap the device is released by 13 s and the whole
+  shutdown is done by 20 s. A container killed before then leaves the
+  override to the device's watchdog, which drops it within about 65 s.
+- **`Recreate`, never a rolling update.** The device serves one Modbus
+  client and the broker one session per client ID, so the old container
+  must stop before the new one starts; two at once starve each other's
+  reads and fight over the broker session.
+
 ## Version
 
 The binary carries the version it was built with. `--version` prints
@@ -156,6 +177,8 @@ spec:
             - name: MQTT_PASSWORD      # the password belongs in a Secret, never inline
               valueFrom:
                 secretKeyRef: { name: <secret-name>, key: <secret-key> }
+            - name: CONTROL_ENABLED    # "true" only once the broker restricts the plan topics
+              value: "false"
           ports:
             - name: http
               containerPort: 8080
@@ -185,8 +208,11 @@ before it stops the poller and HTTP (see
 [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#start-up-and-teardown)).
 Its three MQTT teardown steps and the HTTP shutdown are bounded by 5 s
 each, so with a broker that has stalled a clean stop can take up to about
-20 s. Give the container a stop grace period of at least that, or it is
-killed before `offline` is published: Kubernetes' default
+20 s. With control on, the poller's release of the control point runs at
+the same time as the MQTT teardown and is done within `DEVICE_TIMEOUT`
+plus 3 s (13 s at the 10 s cap). Give the container a stop grace period of
+at least 20 s, or it is killed before `offline` is published or the device
+is released: Kubernetes' default
 `terminationGracePeriodSeconds` of 30 s is enough; Docker's default of
 10 s is not (`docker stop --time 30`, or `stop_grace_period: 30s` in
 Compose).

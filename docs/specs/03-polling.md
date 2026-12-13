@@ -4,8 +4,12 @@ The poller (`internal/poller`) reads every readable register of the
 [register map](01-register-map.md) continuously, over one Modbus TCP
 connection, and publishes what it has read as an immutable snapshot (see
 [`04-telemetry.md`](04-telemetry.md)). The `serve` command runs it (see
-[`05-serve.md`](05-serve.md)). It sends function 03 only, through the same
-read-only client `capture` uses, and never reads register 40608 (heartbeat).
+[`05-serve.md`](05-serve.md)). It sends function 03 for polling, through
+the same Modbus client `capture` uses, and never reads register 40608
+(heartbeat). With control on, the reconcile cycle also writes the three
+control registers with function 06 (see
+[`08-device-control.md`](08-device-control.md#reconcile)); with control off
+its connection has no write method.
 
 The poller sees the device only through two seams, so tests can drive it
 without sockets:

@@ -1,9 +1,15 @@
 # 07 — MQTT and Home Assistant
 
 The MQTT bridge exposes the device's readings to Home Assistant through MQTT
-discovery. It is read-only: it publishes the discovery configs, the state
-document and the availability payloads below, and subscribes to nothing.
-There is no command topic and no device write.
+discovery: it publishes the discovery configs, the state document and the
+availability payloads below. With device control off (the default) that is
+all it does: it subscribes to nothing and nothing it receives reaches the
+device. With `CONTROL_ENABLED=true` it also publishes the plan state
+document and the control entities, and subscribes to the two plan topics,
+`<base>/plan/set` for commands from Home Assistant and `<base>/plan` to
+recover its own retained plan after a restart (see
+[Control entities](#control-entities) and
+[`08-device-control.md`](08-device-control.md)).
 
 The payloads are built by `internal/homeassistant`, a pure package: no I/O,
 no clock (callers pass `now`), no goroutines, and no internal import but
@@ -27,7 +33,11 @@ With `MQTT_TOPIC_PREFIX` (default `ecoflow-stream`), `HA_DISCOVERY_PREFIX`
 | `<prefix>/<id>/plan/set` | plan commands from Home Assistant, with control on only; the `control_cancel` button presses it | no |
 | `<discovery>/<component>/<id>_<key>/config` | one discovery config per entity | yes |
 
-Every publish is QoS 1 and retained. The bridge subscribes to nothing.
+Every publish is QoS 1 and retained. With control off the bridge subscribes
+to nothing; with control on it subscribes, on every connection, to
+`<prefix>/<id>/plan/set` (retain handling 2, so a retained command is never
+replayed) and `<prefix>/<id>/plan` (retain handling 0), and publishes
+nothing to `plan/set`.
 
 ## Entities
 
@@ -764,7 +774,9 @@ serve context has usually ended:
    discards the Will, no longer needed. A failure logs
    `mqtt disconnect failed` at Warn.
 5. Stop the poller and wait for it, shut HTTP down within 5 s and close the
-   mock device.
+   mock device. With control on, the poller's shutdown release has been
+   running since the context ended, concurrently with steps 1 to 4 (see
+   [`08-device-control.md`](08-device-control.md#shutdown)).
 
 This order is what keeps `online` from being the last retained availability
 message: the loop has stopped, so no tick follows, and every republish
