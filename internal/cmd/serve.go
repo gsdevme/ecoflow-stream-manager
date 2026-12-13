@@ -148,10 +148,12 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		Log:          log,
 	}
 	var plans *control.Store
+	var ctlStatus func() server.ControlStatus
 	if controlOn {
 		plans = buildPlanStore(ctx, cfg, log)
 		opts.Dial = controlDialFunc(addr, cfg.DeviceUnitID, cfg.DeviceTimeout)
 		opts.Control = storeController{plans}
+		ctlStatus = controlStatus(plans)
 	}
 	p, err := poller.New(opts)
 	if err != nil {
@@ -172,7 +174,9 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		hooks.OnServe(ln.Addr().String())
 	}
 
-	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{Mode: string(cfg.Mode), Version: buildinfo.Version, Started: time.Now(), MQTT: mqttStatus}), log)
+	srv := newHTTPServer(ctx, server.NewServer(log, p, server.Options{
+		Mode: string(cfg.Mode), Version: buildinfo.Version, Started: time.Now(), MQTT: mqttStatus, Control: ctlStatus,
+	}), log)
 	serveErr := make(chan error, 1)
 	go func() {
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {

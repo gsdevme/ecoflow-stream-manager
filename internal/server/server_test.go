@@ -312,6 +312,93 @@ func TestStatusShowsMQTTSection(t *testing.T) {
 	}
 }
 
+// controlSection returns the part of body from the Control heading to the
+// next section heading, failing when the page has no Control section.
+// Assertions are scoped to it because other sections have rows with the
+// same labels.
+func controlSection(t *testing.T, body string) string {
+	t.Helper()
+	_, section, ok := strings.Cut(body, "<h2>Control</h2>")
+	if !ok {
+		t.Fatal("body lacks <h2>Control</h2>")
+	}
+	section, _, _ = strings.Cut(section, "<h2>")
+	return section
+}
+
+func TestStatusShowsControlSection(t *testing.T) {
+	snap := testSnapshot(t, nil)
+	snap.Control = telemetry.Control{Enabled: true, State: telemetry.ControlIdle, Since: t0}
+	opts := testOptions()
+	opts.Control = func() server.ControlStatus {
+		w := server.ControlWindow{Mode: "discharge", PowerW: 400, From: t0.Add(time.Hour), Until: t0.Add(2 * time.Hour)}
+		return server.ControlStatus{Recovery: "none", Revision: 1, Source: "command", AcceptedAt: t0,
+			Windows: []server.ControlWindow{w}, MaxChargeW: 1000, MaxDischargeW: 800}
+	}
+	resp, body := getWith(t, snap, opts, http.MethodGet, "/")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / = %d, want 200", resp.StatusCode)
+	}
+	mqtt, ctl, tiers := strings.Index(body, "<h2>MQTT</h2>"), strings.Index(body, "<h2>Control</h2>"), strings.Index(body, "<h2>Tiers</h2>")
+	if mqtt < 0 || ctl < mqtt || tiers < ctl {
+		t.Errorf("headings at MQTT %d, Control %d, Tiers %d; want Control between MQTT and Tiers", mqtt, ctl, tiers)
+	}
+	section := controlSection(t, body)
+	for _, want := range []string{
+		`<th scope="row">State</th><td>idle since 2026-12-07 10:05:00 UTC (2s ago)</td>`,
+		`<th scope="row">Limits</th><td>charge 1000 W, discharge 800 W</td>`,
+		`<h3>Queued windows</h3>`,
+		`<td>discharge</td><td class="num">400 W</td><td>2026-12-07 11:05:00 UTC</td><td>2026-12-07 12:05:00 UTC</td>`,
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("Control section lacks %s", want)
+		}
+	}
+	for _, banned := range []string{"<form", "<script"} {
+		if strings.Contains(section, banned) {
+			t.Errorf("Control section contains %s", banned)
+		}
+	}
+
+	off := controlSection(t, statusPage(t, testSnapshot(t, nil)))
+	for _, want := range []string{`<th scope="row">State</th><td>off</td>`, "None queued."} {
+		if !strings.Contains(off, want) {
+			t.Errorf("Control section with no Control func lacks %s", want)
+		}
+	}
+}
+
+func TestStatusControlTableLayout(t *testing.T) {
+	_, body := get(t, testSnapshot(t, nil), http.MethodGet, "/")
+	if !strings.Contains(body, "<section class=\"control\">\n<h2>Control</h2>\n<div class=\"scroll\"><table class=\"kv\">") {
+		t.Error("the Control section's table is not a fixed-layout kv table")
+	}
+	for _, name := range []string{"Link", "MQTT"} {
+		if !strings.Contains(body, "<h2>"+name+"</h2>\n<div class=\"scroll\"><table>") {
+			t.Errorf("the %s table changed; only the Control table gets the fixed label column", name)
+		}
+	}
+	for _, rule := range []string{"table.kv { table-layout: fixed; }", "table.kv th { width: 9.5rem; }", "section.control td { overflow-wrap: anywhere; }"} {
+		if !strings.Contains(body, rule) {
+			t.Errorf("style lacks %q", rule)
+		}
+	}
+}
+
+func TestReadyzIgnoresControl(t *testing.T) {
+	snap := testSnapshot(t, nil)
+	snap.Control = telemetry.Control{Enabled: true, State: telemetry.ControlFault, Reason: "modbus: function 0x06 exception 4 (device failure)",
+		Since: t0, WriteFailures: 3, Streak: 3}
+	opts := testOptions()
+	opts.Control = func() server.ControlStatus {
+		return server.ControlStatus{Recovery: "unavailable", LastRejection: "too many windows", LastRejectionAt: t0}
+	}
+	resp, body := getWith(t, snap, opts, http.MethodGet, "/readyz")
+	if resp.StatusCode != http.StatusOK || body != "ready\n" {
+		t.Errorf("/readyz with control in fault = %d %q, want 200 \"ready\\n\"", resp.StatusCode, body)
+	}
+}
+
 func TestStatusShowsACOutputLabels(t *testing.T) {
 	body := statusPage(t, testSnapshot(t, nil))
 	_, group, ok := strings.Cut(body, `<h3>AC output</h3>`)
