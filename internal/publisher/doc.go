@@ -1,5 +1,7 @@
-// Package publisher publishes Home Assistant discovery, availability and
-// state for one device through a Publisher, and runs the publish loop.
+// Package publisher publishes Home Assistant discovery, availability, state
+// and, with device control on, the plan document for one device through a
+// Publisher, and runs the publish loop. The plan document comes from an
+// [Options] function, so the package never imports internal/control.
 //
 // [Service] builds every payload with internal/homeassistant from the
 // current [telemetry.Snapshot] and hands it to a [Publisher], the only seam

@@ -117,13 +117,22 @@ func debugLogger(w *logBuffer) *slog.Logger {
 }
 
 // newHarness builds a broker-mode service on a ready synthetic snapshot
-// taken now, connected unless connected says otherwise.
+// taken now, connected unless connected says otherwise, with control off and
+// no plan document.
 func newHarness(t *testing.T, connected func() bool) *harness {
+	t.Helper()
+	return newControlHarness(t, connected, false, nil)
+}
+
+// newControlHarness is newHarness with Config.Control set to control and
+// Options.Plan set to plan.
+func newControlHarness(t *testing.T, connected func() bool, control bool, plan func(time.Time) ([]byte, bool)) *harness {
 	t.Helper()
 	if connected == nil {
 		connected = func() bool { return true }
 	}
 	h := &harness{src: &source{}, pub: newFlaky(), logs: &logBuffer{}, cfg: testConfig()}
+	h.cfg.Control = control
 	h.src.p.Store(telemetrytest.Snapshot(t, time.Now(), nil))
 	h.svc = publisher.NewService(publisher.Options{
 		Publisher: h.pub,
@@ -132,6 +141,7 @@ func newHarness(t *testing.T, connected func() bool) *harness {
 		Log:       debugLogger(h.logs),
 		Mode:      publisher.ModeBroker,
 		Connected: connected,
+		Plan:      plan,
 	})
 	return h
 }
@@ -177,6 +187,16 @@ func discoveryTopics(cfg homeassistant.Config) []string {
 	return out
 }
 
+// controlRemovalTopics returns the topics of the control removal: each control
+// discovery topic in table order, then the plan topic.
+func controlRemovalTopics(cfg homeassistant.Config) []string {
+	var out []string
+	for _, e := range homeassistant.ControlEntities() {
+		out = append(out, cfg.DiscoveryTopic(e.Component, e.Key))
+	}
+	return append(out, cfg.PlanTopic())
+}
+
 // logsWith returns the decoded JSON log records whose msg is msg.
 func logsWith(t *testing.T, logs *logBuffer, msg string) []map[string]any {
 	t.Helper()
@@ -199,22 +219,34 @@ func count(t *testing.T, logs *logBuffer, msg string) int {
 	return len(logsWith(t, logs, msg))
 }
 
-// wantFullPass checks recs is one full pass: every discovery config, bridge
-// online, device online and the state document, all retained.
-func wantFullPass(t *testing.T, cfg homeassistant.Config, recs []publisher.Record) {
+// wantFullPass checks recs is one full pass: every discovery config, then,
+// when removal is set (a republish pass with control off), the 9 empty
+// control removal records, then bridge online, device online and the state
+// document, all retained.
+func wantFullPass(t *testing.T, cfg homeassistant.Config, recs []publisher.Record, removal bool) {
 	t.Helper()
 	disc := discoveryTopics(cfg)
 	if len(disc) != 38 {
 		t.Fatalf("got %d entities, want 38", len(disc))
 	}
-	want := append(disc, cfg.AvailabilityTopic(), cfg.DeviceAvailabilityTopic(), cfg.StateTopic())
+	want := disc
+	if removal {
+		want = append(want, controlRemovalTopics(cfg)...)
+	}
+	n := len(want)
+	want = append(want, cfg.AvailabilityTopic(), cfg.DeviceAvailabilityTopic(), cfg.StateTopic())
 	if got := topicsOf(recs); !slices.Equal(got, want) {
 		t.Fatalf("topics =\n%v\nwant\n%v", got, want)
 	}
-	if got := string(recs[38].Payload); got != homeassistant.Online {
+	for _, r := range recs[len(disc):n] {
+		if len(r.Payload) != 0 {
+			t.Errorf("removal %s payload = %q, want empty", r.Topic, r.Payload)
+		}
+	}
+	if got := string(recs[n].Payload); got != homeassistant.Online {
 		t.Errorf("bridge payload = %q, want online", got)
 	}
-	if got := string(recs[39].Payload); got != homeassistant.Online {
+	if got := string(recs[n+1].Payload); got != homeassistant.Online {
 		t.Errorf("device payload = %q, want online", got)
 	}
 	for _, r := range recs {
@@ -229,10 +261,10 @@ func TestRepublishOrder(t *testing.T) {
 		h := newHarness(t, nil)
 		h.svc.Republish(t.Context())
 		recs := h.pub.Records()
-		if len(recs) != 41 {
-			t.Fatalf("got %d records, want 41", len(recs))
+		if len(recs) != 50 {
+			t.Fatalf("got %d records, want 50", len(recs))
 		}
-		wantFullPass(t, h.cfg, recs)
+		wantFullPass(t, h.cfg, recs, true)
 	})
 }
 
@@ -276,13 +308,14 @@ func TestRepublishContinuesPastFailure(t *testing.T) {
 		h.pub.fail(failing, 1)
 		h.svc.Republish(t.Context())
 
-		want := slices.DeleteFunc(append(discoveryTopics(h.cfg), h.cfg.AvailabilityTopic(), h.cfg.DeviceAvailabilityTopic(), h.cfg.StateTopic()),
-			func(topic string) bool { return topic == failing })
+		want := slices.Concat(discoveryTopics(h.cfg), controlRemovalTopics(h.cfg),
+			[]string{h.cfg.AvailabilityTopic(), h.cfg.DeviceAvailabilityTopic(), h.cfg.StateTopic()})
+		want = slices.DeleteFunc(want, func(topic string) bool { return topic == failing })
 		if got := topicsOf(h.pub.Records()); !slices.Equal(got, want) {
 			t.Fatalf("topics =\n%v\nwant\n%v", got, want)
 		}
-		if len(want) != 40 {
-			t.Fatalf("want %d topics, expected 40", len(want))
+		if len(want) != 49 {
+			t.Fatalf("want %d topics, expected 49", len(want))
 		}
 		failed := logsWith(t, h.logs, "mqtt publish failed")
 		if len(failed) != 1 {
@@ -363,7 +396,7 @@ func TestTickSkipsWhileDisconnected(t *testing.T) {
 		if len(recs) != 41 {
 			t.Fatalf("got %d records, want 41", len(recs))
 		}
-		wantFullPass(t, h.cfg, recs)
+		wantFullPass(t, h.cfg, recs, false)
 	})
 }
 
@@ -888,14 +921,179 @@ func TestNoSerialInPayloadsOrLogs(t *testing.T) {
 		if err := svc.Offline(t.Context()); err != nil {
 			t.Fatalf("Offline: %v", err)
 		}
-		if n := count(t, logs, "mqtt discard"); n != 43 {
-			t.Errorf("got %d 'mqtt discard' logs, want 43", n)
+		if n := count(t, logs, "mqtt discard"); n != 52 {
+			t.Errorf("got %d 'mqtt discard' logs, want 52", n)
 		}
 		text := logs.String() + fmt.Sprint(svc.Status())
 		for _, bad := range []string{"SYNTH0000001", "ES22X"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("log or status contains %q", bad)
 			}
+		}
+	})
+}
+
+// planSource is an Options.Plan function a test can change: it returns the
+// current payload, or not ok while the payload is nil.
+type planSource struct {
+	mu      sync.Mutex
+	payload []byte
+}
+
+func (p *planSource) set(payload string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.payload = []byte(payload)
+}
+
+func (p *planSource) plan(time.Time) ([]byte, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.payload, p.payload != nil
+}
+
+func TestRepublishPublishesPlanAfterState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newControlHarness(t, nil, true, func(time.Time) ([]byte, bool) { return []byte("P"), true })
+		h.svc.Republish(t.Context())
+		recs := h.pub.Records()
+		if len(recs) != 50 {
+			t.Fatalf("got %d records, want 50: %v", len(recs), topicsOf(recs))
+		}
+		if got := recs[48].Topic; got != h.cfg.StateTopic() {
+			t.Errorf("record 48 = %s, want the state topic", got)
+		}
+		last := recs[49]
+		if last.Topic != h.cfg.PlanTopic() || string(last.Payload) != "P" || !last.Retain {
+			t.Errorf("last record = %s %q retain %v, want %s \"P\" retained", last.Topic, last.Payload, last.Retain, h.cfg.PlanTopic())
+		}
+	})
+}
+
+func TestTickPublishesPlanOnChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ps := &planSource{}
+		ps.set("P1")
+		h := newControlHarness(t, nil, true, ps.plan)
+		ctx, now := t.Context(), time.Now()
+		h.svc.Republish(ctx)
+		n := len(h.pub.Records())
+		h.svc.Tick(ctx, now)
+		if recs := h.pub.Records()[n:]; len(recs) != 0 {
+			t.Fatalf("tick with an unchanged plan published %v", topicsOf(recs))
+		}
+
+		ps.set("P2")
+		h.svc.Tick(ctx, now)
+		recs := h.pub.Records()[n:]
+		if len(recs) != 1 || recs[0].Topic != h.cfg.PlanTopic() || string(recs[0].Payload) != "P2" {
+			t.Fatalf("tick after a plan change published %v, want only P2 on the plan topic", topicsOf(recs))
+		}
+
+		h.pub.fail(h.cfg.PlanTopic(), 1)
+		ps.set("P3")
+		h.svc.Tick(ctx, now)
+		h.svc.Tick(ctx, now)
+		h.svc.Tick(ctx, now)
+		if got := payloadsOn(h.pub.Records(), h.cfg.PlanTopic()); !slices.Equal(got, []string{"P1", "P2", "P3"}) {
+			t.Errorf("plan records = %v, want [P1 P2 P3] (the failed P3 retried once)", got)
+		}
+	})
+}
+
+func TestPlanPublishedDespiteStateBuildFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ps := &planSource{}
+		ps.set("P1")
+		h := newControlHarness(t, nil, true, ps.plan)
+		h.svc.SetBuildState(func(*telemetry.Snapshot, time.Time) (homeassistant.Message, error) {
+			return homeassistant.Message{}, errors.New("state: boom")
+		})
+		ctx, now := t.Context(), time.Now()
+		h.svc.Republish(ctx)
+		recs := h.pub.Records()
+		if got := payloadsOn(recs, h.cfg.StateTopic()); len(got) != 0 {
+			t.Errorf("state records = %v, want none after a build failure", got)
+		}
+		if last := recs[len(recs)-1]; last.Topic != h.cfg.PlanTopic() || string(last.Payload) != "P1" {
+			t.Errorf("last record = %s %q, want P1 on the plan topic", last.Topic, last.Payload)
+		}
+		if !strings.Contains(h.logs.String(), `"msg":"mqtt build failed"`) {
+			t.Error("no mqtt build failed log")
+		}
+
+		ps.set("P2")
+		n := len(recs)
+		h.svc.Tick(ctx, now)
+		if got := payloadsOn(h.pub.Records()[n:], h.cfg.PlanTopic()); !slices.Equal(got, []string{"P2"}) {
+			t.Errorf("tick plan records = %v, want [P2] despite the state build failure", got)
+		}
+	})
+}
+
+func TestNoPlanBeforeRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newControlHarness(t, nil, true, func(time.Time) ([]byte, bool) { return nil, false })
+		h.svc.Republish(t.Context())
+		h.src.p.Store(telemetrytest.Snapshot(t, time.Now(), map[string]stream.Value{"system_soc": {Int: 80}}))
+		h.svc.Tick(t.Context(), time.Now())
+		h.svc.Tick(t.Context(), time.Now())
+		if got := payloadsOn(h.pub.Records(), h.cfg.PlanTopic()); len(got) != 0 {
+			t.Errorf("plan records before recovery = %q, want none", got)
+		}
+	})
+}
+
+func TestRepublishRemovesControlWhenOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, nil)
+		h.svc.Republish(t.Context())
+		recs := h.pub.Records()
+		if len(recs) != 50 {
+			t.Fatalf("got %d records, want 50", len(recs))
+		}
+		removal := controlRemovalTopics(h.cfg)
+		if len(removal) != 9 || removal[8] != h.cfg.PlanTopic() {
+			t.Fatalf("removal topics = %v, want 8 control discovery topics then the plan topic", removal)
+		}
+		wantFullPass(t, h.cfg, recs, true)
+		for _, r := range recs[38:47] {
+			if !r.Retain || len(r.Payload) != 0 {
+				t.Errorf("removal %s = %q retain %v, want empty retained", r.Topic, r.Payload, r.Retain)
+			}
+		}
+
+		n := len(recs)
+		h.src.p.Store(telemetrytest.Snapshot(t, time.Now(), map[string]stream.Value{"firmware_version": {Int: 0x01010723}}))
+		h.svc.Tick(t.Context(), time.Now())
+		for _, r := range h.pub.Records()[n:] {
+			if slices.Contains(removal, r.Topic) {
+				t.Errorf("tick repeated the removal on %s", r.Topic)
+			}
+		}
+	})
+}
+
+func TestRepublishControlDiscoveryWhenOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newControlHarness(t, nil, true, nil)
+		h.svc.Republish(t.Context())
+		recs := h.pub.Records()
+		if len(recs) != 49 {
+			t.Fatalf("got %d records, want 49 (46 configs, bridge, device, state)", len(recs))
+		}
+		for _, r := range recs[:46] {
+			if len(r.Payload) == 0 {
+				t.Errorf("%s published an empty payload with control on", r.Topic)
+			}
+		}
+		for _, topic := range controlRemovalTopics(h.cfg)[:8] {
+			if got := payloadsOn(recs, topic); len(got) != 1 || got[0] == "" {
+				t.Errorf("control config on %s = %q, want one non-empty", topic, got)
+			}
+		}
+		if got := payloadsOn(recs, h.cfg.PlanTopic()); len(got) != 0 {
+			t.Errorf("plan records = %q, want none without a Plan function", got)
 		}
 	})
 }

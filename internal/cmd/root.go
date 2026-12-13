@@ -30,9 +30,9 @@ func Run(ctx context.Context, args []string, getenv func(string) string, stdout,
 // Hooks are test seams into the command tree. The zero Hooks is what Run
 // uses: the mock device serves [mockdevice.Synthetic] with no options and
 // serve's MQTT bridge publishes into a discarding publisher. MockWords,
-// MockOptions, OnMock and MQTTPublisher apply to MODE=mock only; OnServe is
-// called in both modes with the bound HTTP address, after the bind and
-// before serving.
+// MockOptions, OnMock, MQTTPublisher and OnInbound apply to MODE=mock only;
+// OnServe is called in both modes with the bound HTTP address, after the
+// bind and before serving.
 type Hooks struct {
 	// MockWords replaces the words the mock device serves; nil means
 	// [mockdevice.Synthetic], and a non-nil empty map serves nothing.
@@ -48,6 +48,12 @@ type Hooks struct {
 	// MQTTPublisher, when set, receives everything serve would publish in
 	// MODE=mock instead of the discarding publisher.
 	MQTTPublisher publisher.Publisher
+	// OnInbound, when set, is called by serve's mock-mode MQTT bridge, once
+	// its service exists and only with device control on, with a deliver
+	// function standing in for the broker: deliver dispatches a message on
+	// the plan command topic or the plan topic to the bridge's plan
+	// handlers, with its retain flag, and ignores any other topic.
+	OnInbound func(deliver func(topic string, payload []byte, retained bool))
 }
 
 // RunWith is Run with test hooks. It exists for tests; main calls Run.

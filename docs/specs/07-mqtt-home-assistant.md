@@ -450,13 +450,15 @@ acquiring it gives up when the context ends, `Offline` never blocks past its
 deadline behind a pass stalled on a dead broker. The semaphore also guards
 what was last published: whether discovery was fully published and with
 which firmware, whether the last bridge `online` succeeded, the last device
-availability, the last state bytes, the consecutive-failure count and
-whether a changed device ID was logged.
+availability, the last state bytes, the last plan document bytes, the
+consecutive-failure count and whether a changed device ID was logged.
 
 **Republish pass** (`Republish`). In this order: every discovery config
-(with `sw_version` from the snapshot's firmware), bridge `online`, device
-availability, then the state document, each published regardless of what
-was published before, since the broker may have lost what it retained. The
+(with `sw_version` from the snapshot's firmware; with control on, the eight
+control configs follow the 38), then, with control off, the control removal,
+then bridge `online`, device availability, the state document and, when
+available, the plan document, each published regardless of what was
+published before, since the broker may have lost what it retained. The
 pass checks its context before every message and returns at once when the
 context has ended, so a pass cancelled by shutdown never publishes `online`
 after `offline`. A failed publish is logged and the rest still go; what
@@ -476,7 +478,11 @@ order, it publishes only what changed:
 - device availability when it is unknown or differs from the last published
   value, so the device topic changes only on a transition;
 - the state document when its bytes differ from the last successfully
-  published document.
+  published document;
+- the plan document, when available, when its bytes differ from the last
+  successfully published one.
+
+A tick never sends the control removal; only the republish pass does.
 
 A failed publish, in a pass or a tick, forgets the remembered value, since
 the broker may no longer hold it, so the next tick publishes it again even
@@ -485,6 +491,26 @@ when nothing changed.
 **Loop** (`Run`). A ticker at `POLL_FAST_INTERVAL` calls `Tick` until its
 context ends, so the state document is published at most once per fast
 interval.
+
+**The plan document** (device control on). `Options.Plan` returns the plan
+state document (see
+[`08-device-control.md`](08-device-control.md#the-plan-state-document)) and
+whether it is available; it is not until the plan's recovery has closed, so
+an empty plan can never overwrite the retained one before the daemon has
+read it. Once available it is published retained, QoS 1, on
+`<base>/plan`, after the state document: in every republish pass, and in a
+tick when its bytes differ from the last published, so a change reaches
+Home Assistant within one fast interval. A failed publish is retried on the
+next tick. A state document that cannot be built skips only the state
+step, so the plan document is still published. With control off
+`Options.Plan` is nil and no plan document is published.
+
+**The control removal** (device control off). The republish pass publishes,
+straight after the 38 discovery configs, an empty retained payload on each
+of the eight control discovery topics, removing the control entities, then
+on `<base>/plan`, removing a retained plan, so turning control on later
+never recovers a forgotten plan: 9 messages, sent on every republish pass
+while control is off and never by a tick. They are cheap and idempotent.
 
 **Timeouts and failures.** Each publish is bounded by 5 s on top of the
 caller's context. A publish that fails while the caller's context has ended
@@ -764,6 +790,16 @@ are. The service publishes into `Discard`, which logs each message at Debug
 sets it. Once the device ID is known, one republish pass runs, standing in
 for the connection-up hook, then the loop; teardown publishes device and
 bridge `offline` into the same publisher, so tests see them.
+
+With device control on there is no broker to deliver plans: `serve` closes
+the plan's recovery at start-up with no plan, and the bridge, once its
+service exists and before its republish pass, calls
+`Hooks.OnInbound(deliver)`. `deliver(topic, payload, retained)` dispatches a
+message on `<base>/plan/set` or `<base>/plan` to the same two handlers the
+broker subscriptions use, and ignores any other topic; tests and the
+end-to-end suite inject plans this way. `OnInbound` is never called with
+control off. Plain `MODE=mock` with `CONTROL_ENABLED=true` reconciles
+against the simulator with an empty plan and stays idle.
 
 ## Testing against a broker
 
