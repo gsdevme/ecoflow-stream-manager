@@ -13,9 +13,12 @@
 // other function code is answered with exception 01 and counted, never acted
 // on, so tests can prove which functions were sent.
 //
-// The server listens on 127.0.0.1 only. Options inject the failures tests
+// The server listens on loopback only: Start on 127.0.0.1 at a free port,
+// StartAt on a given loopback address. Options inject the failures tests
 // need: a delay, a dropped connection, an exception at an address and a
-// limit on concurrent connections. Runtime controls change a running server:
+// limit on concurrent connections. WithExclusiveClient reproduces the
+// device's connection contention by answering only the newest open
+// connection. Runtime controls change a running server:
 // SetWords merges new words into the map, SetDelay changes the delay,
 // DropNext drops the connection that sends the next request, and SetRefuse
 // closes every new connection at once.
@@ -33,6 +36,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -63,7 +67,10 @@ type Server struct {
 	dropAfter int
 	failAt    map[uint16]uint8
 	maxConns  int
+	exclusive bool
 	sim       *Sim
+	// listenTCP is net.Listen, replaced in tests.
+	listenTCP func(network, addr string) (net.Listener, error)
 
 	done chan struct{}
 	wg   sync.WaitGroup
@@ -75,7 +82,7 @@ type Server struct {
 	ln          net.Listener
 	started     bool
 	closed      bool
-	conns       map[net.Conn]struct{}
+	conns       map[net.Conn]int
 	connections int
 	requests    int
 	dropped     bool
@@ -92,6 +99,7 @@ type options struct {
 	dropAfter int
 	failAt    map[uint16]uint8
 	maxConns  int
+	exclusive bool
 	delay     time.Duration
 	clock     func() time.Time
 	watchdog  time.Duration
@@ -140,6 +148,16 @@ func WithMaxConnections(n int) Option {
 	return func(o *options) { o.maxConns = n }
 }
 
+// WithExclusiveClient makes the newest open connection own the device, as on
+// the real device under contention: a request on any other connection is
+// read and counted but never answered, so that client times out, until its
+// connection is the newest open one again. A request skipped this way is
+// never answered later. Off by default, so tests that open several
+// connections are unaffected.
+func WithExclusiveClient() Option {
+	return func(o *options) { o.exclusive = true }
+}
+
 // WithClock makes the simulator read the time from now instead of time.Now,
 // so a test can advance a fake clock past the watchdog without sleeping.
 // time.Now is already fake inside a synctest bubble.
@@ -169,10 +187,12 @@ func New(words map[uint16]uint16, opts ...Option) *Server {
 		dropAfter: o.dropAfter,
 		failAt:    o.failAt,
 		maxConns:  o.maxConns,
+		exclusive: o.exclusive,
 		delay:     o.delay,
 		sim:       newSim(words, o),
+		listenTCP: net.Listen,
 		done:      make(chan struct{}),
-		conns:     make(map[net.Conn]struct{}),
+		conns:     make(map[net.Conn]int),
 		functions: make(map[uint8]int),
 	}
 }
@@ -200,9 +220,45 @@ func FromFixture(f *stream.Fixture, opts ...Option) *Server {
 }
 
 // Start listens on 127.0.0.1 at a free port and serves connections in the
-// background until Close. It returns the host:port to dial. Start may be
-// called once, and not after Close.
+// background until Close. It returns the host:port to dial. Start or StartAt
+// may be called once between them, and not after Close.
 func (s *Server) Start() (string, error) {
+	return s.listen("127.0.0.1:0")
+}
+
+// StartAt is Start on addr, a host:port whose host is localhost or a literal
+// loopback IP (127.0.0.0/8 or ::1). Any other address is refused before
+// anything listens; since localhost is resolved by the listen, an address
+// it binds that is not loopback is closed and refused too. A refused call
+// leaves the server startable. It shares Start's once-only rules.
+func (s *Server) StartAt(addr string) (string, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", errors.New("mockdevice: listen address must be host:port")
+	}
+	if !isLoopback(host) {
+		return "", errLoopback
+	}
+	return s.listen(addr)
+}
+
+// errLoopback refuses a listen address, or a bound address, that is not
+// loopback.
+var errLoopback = errors.New("mockdevice: listen address must be loopback")
+
+// isLoopback reports whether host is localhost or a literal loopback IP.
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
+// listen starts serving on addr unless the server is closed or already
+// started. A listener bound to anything but a loopback IP is closed and
+// refused with the same error as StartAt's check.
+func (s *Server) listen(addr string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -211,9 +267,13 @@ func (s *Server) Start() (string, error) {
 	if s.started {
 		return "", errors.New("mockdevice: server already started")
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := s.listenTCP("tcp", addr)
 	if err != nil {
 		return "", fmt.Errorf("mockdevice: listen: %w", err)
+	}
+	if bound, err := netip.ParseAddrPort(ln.Addr().String()); err != nil || !bound.Addr().IsLoopback() {
+		_ = ln.Close()
+		return "", errLoopback
 	}
 	s.ln = ln
 	s.started = true
@@ -330,9 +390,9 @@ func (s *Server) accept() {
 	}
 }
 
-// track counts conn and records it as open, unless the server is closed,
-// refusing connections or at its connection limit. It returns whether conn
-// should be served.
+// track counts conn and records it as open with its accept sequence number,
+// unless the server is closed, refusing connections or at its connection
+// limit. It returns whether conn should be served.
 func (s *Server) track(conn net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -340,7 +400,7 @@ func (s *Server) track(conn net.Conn) bool {
 	if s.closed || s.refuse || (s.maxConns > 0 && len(s.conns) >= s.maxConns) {
 		return false
 	}
-	s.conns[conn] = struct{}{}
+	s.conns[conn] = s.connections
 	return true
 }
 
@@ -353,7 +413,9 @@ func (s *Server) untrack(conn net.Conn) {
 }
 
 // serve answers requests on conn one at a time until the client closes it,
-// a frame is malformed, a drop is due or the server closes.
+// a frame is malformed, a drop is due or the server closes. In exclusive
+// mode a request on a connection that is not the newest open one is counted
+// and skipped, and conn keeps reading.
 func (s *Server) serve(conn net.Conn) {
 	var hdr [mbapLen]byte
 	for {
@@ -370,6 +432,9 @@ func (s *Server) serve(conn net.Conn) {
 		}
 		if s.record(pdu[0]) {
 			return
+		}
+		if !s.owns(conn) {
+			continue
 		}
 		if !s.wait() {
 			return
@@ -397,6 +462,23 @@ func (s *Server) record(fn uint8) bool {
 		return true
 	}
 	return false
+}
+
+// owns reports whether conn may be answered: always, unless exclusive mode
+// is on and a newer connection is open.
+func (s *Server) owns(conn net.Conn) bool {
+	if !s.exclusive {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seq := s.conns[conn]
+	for _, other := range s.conns {
+		if other > seq {
+			return false
+		}
+	}
+	return true
 }
 
 // wait sleeps for the delay set when it is called and reports false if the

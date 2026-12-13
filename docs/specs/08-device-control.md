@@ -86,9 +86,39 @@ The model comes from the control probe recorded in
 - The control point and battery target start as the words given for 45649
   and 45650, so a test can preload a stale override; `SetWords` changes them
   the same way. No heartbeat has been sent at start.
+- **Exclusive-client mode** (`WithExclusiveClient()`, opt-in): the newest
+  open connection owns the device, as the device behaves under contention.
+  A request on any other connection is read and counted in
+  `FunctionCounts` but never answered, so that client times out, until its
+  connection is the newest open one again; a skipped request is never
+  answered later. Off by default, so tests that open several connections are
+  unaffected.
 - **Injected clock** (`WithClock`, default `time.Now`, which `synctest`
   fakes): socket-level tests outside a bubble advance a fake clock to make
   "wait 60 s" instant.
 - **State for tests** (`Control()` on the `Sim` and the `Server`): the
   simulated control point, target, last heartbeat and whether the override is
   active.
+
+### Standalone
+
+`Server.StartAt(addr)` listens on `addr` and refuses, before anything
+listens, any host but `localhost` or a literal loopback IP (`127.0.0.0/8`,
+`::1`). Since `localhost` is resolved by the listen, the bound address is
+checked too: one that is not loopback is closed and refused with the same
+error. A refused call leaves the server startable. `Start()` stays
+`127.0.0.1:0`, and the two share the once-only rules.
+
+```
+ecoflow-stream-manager mock-device [--listen 127.0.0.1:5020] [--exclusive]
+```
+
+serves the synthetic installation (`Synthetic()`) through the simulator
+until interrupted. `--listen` (default `127.0.0.1:5020`) takes a loopback
+`host:port` under the same rule as `StartAt`; a refused address is an error
+starting `mock-device:`. `--exclusive` turns on exclusive-client mode. It
+logs text to stderr at Info: `mock-device listening` with the bound address
+as `addr`, then `mock-device stopped` on the way out. It ignores `MODE` and
+every environment variable. It exists so other local tools can be tried
+against the simulator; pointing `serve` at it needs `MODE=live`, which only
+the owner runs.

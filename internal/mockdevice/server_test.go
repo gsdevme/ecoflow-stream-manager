@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -661,5 +662,230 @@ func TestControlsConcurrent(t *testing.T) {
 	}
 	if err != nil || got[0] != 0xBBBB {
 		t.Fatalf("read after the controls settled = %v, %v; want [0xbbbb]", got, err)
+	}
+}
+
+// sendRead writes a raw function 03 request for unit 1 with transaction ID
+// tx on conn.
+func sendRead(t *testing.T, conn net.Conn, tx, addr, count uint16) {
+	t.Helper()
+	frame := make([]byte, 12)
+	binary.BigEndian.PutUint16(frame[0:], tx)
+	binary.BigEndian.PutUint16(frame[4:], 6)
+	frame[6] = testUnit
+	frame[7] = funcReadHolding
+	binary.BigEndian.PutUint16(frame[8:], addr)
+	binary.BigEndian.PutUint16(frame[10:], count)
+	if _, err := conn.Write(frame); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+}
+
+// readFrame reads one response frame from conn within d and returns its
+// transaction ID and PDU, or the read error.
+func readFrame(conn net.Conn, d time.Duration) (uint16, []byte, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		return 0, nil, err
+	}
+	var hdr [mbapLen]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	body := make([]byte, binary.BigEndian.Uint16(hdr[4:])-1)
+	if _, err := io.ReadFull(conn, body); err != nil {
+		return 0, nil, err
+	}
+	return binary.BigEndian.Uint16(hdr[0:]), body, nil
+}
+
+// wantAnswer fails the test unless conn's next response has transaction ID
+// tx and carries the synthetic state of charge.
+func wantAnswer(t *testing.T, conn net.Conn, tx uint16) {
+	t.Helper()
+	gotTx, pdu, err := readFrame(conn, testTimeout)
+	if err != nil {
+		t.Fatalf("tx %d: %v", tx, err)
+	}
+	if gotTx != tx {
+		t.Fatalf("transaction ID = %d, want %d", gotTx, tx)
+	}
+	if want := []byte{funcReadHolding, 2, 0, 57}; !slices.Equal(pdu, want) {
+		t.Fatalf("tx %d PDU = % x, want % x", tx, pdu, want)
+	}
+}
+
+// openConnections returns how many connections s is serving.
+func openConnections(s *Server) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
+
+func TestWithExclusiveClient(t *testing.T) {
+	s := New(Synthetic(), WithExclusiveClient())
+	addr := start(t, s)
+
+	a := rawConn(t, addr)
+	sendRead(t, a, 1, stream.AddrSystemSOC, 1)
+	wantAnswer(t, a, 1)
+
+	b := rawConn(t, addr)
+	sendRead(t, b, 1, stream.AddrSystemSOC, 1)
+	wantAnswer(t, b, 1)
+
+	sendRead(t, a, 2, stream.AddrSystemSOC, 1)
+	var ne net.Error
+	if _, _, err := readFrame(a, 200*time.Millisecond); !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("read on the older connection = %v, want a timeout", err)
+	}
+	if got := s.FunctionCounts()[funcReadHolding]; got != 3 {
+		t.Fatalf("function 03 count = %d, want 3 (the unanswered read counted)", got)
+	}
+
+	if err := b.Close(); err != nil {
+		t.Fatalf("close b: %v", err)
+	}
+	deadline := time.Now().Add(testTimeout)
+	for openConnections(s) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("server never noticed the newer connection close")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	sendRead(t, a, 3, stream.AddrSystemSOC, 1)
+	wantAnswer(t, a, 3)
+}
+
+func TestWithoutExclusiveClientAnswersEveryone(t *testing.T) {
+	addr := start(t, New(Synthetic()))
+	a := rawConn(t, addr)
+	b := rawConn(t, addr)
+	sendRead(t, b, 1, stream.AddrSystemSOC, 1)
+	wantAnswer(t, b, 1)
+	sendRead(t, a, 1, stream.AddrSystemSOC, 1)
+	wantAnswer(t, a, 1)
+}
+
+func TestStartAtLoopbackOnly(t *testing.T) {
+	ipv6 := true
+	if ln, err := net.Listen("tcp", "[::1]:0"); err != nil {
+		ipv6 = false
+	} else {
+		_ = ln.Close()
+	}
+	for _, tc := range []struct {
+		addr    string
+		ok      bool
+		prefix  string
+		needsV6 bool
+	}{
+		{addr: "127.0.0.1:0", ok: true, prefix: "127.0.0.1:"},
+		{addr: "localhost:0", ok: true},
+		{addr: "[::1]:0", ok: true, prefix: "[::1]:", needsV6: true},
+		{addr: "0.0.0.0:0"},
+		{addr: ":0"},
+		{addr: "192.0.2.1:5020"},
+		{addr: "example.com:0"},
+		{addr: "[::]:0"},
+	} {
+		t.Run(tc.addr, func(t *testing.T) {
+			if tc.needsV6 && !ipv6 {
+				t.Skip("no IPv6 loopback")
+			}
+			s := New(Synthetic())
+			t.Cleanup(func() { _ = s.Close() })
+			got, err := s.StartAt(tc.addr)
+			if !tc.ok {
+				if err == nil {
+					t.Fatalf("StartAt(%q) = %q, want an error", tc.addr, got)
+				}
+				if !strings.Contains(err.Error(), "loopback") {
+					t.Errorf("error = %q, want it to name loopback", err)
+				}
+				if s.Addr() != "" {
+					t.Errorf("Addr after a refused StartAt = %q, want empty", s.Addr())
+				}
+				addr, err := s.Start()
+				if err != nil {
+					t.Fatalf("Start after a refused StartAt: %v", err)
+				}
+				if !strings.HasPrefix(addr, "127.0.0.1:") {
+					t.Errorf("Start = %q, want 127.0.0.1", addr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("StartAt(%q): %v", tc.addr, err)
+			}
+			if !strings.HasPrefix(got, tc.prefix) {
+				t.Errorf("StartAt(%q) = %q, want prefix %q", tc.addr, got, tc.prefix)
+			}
+			if got != s.Addr() {
+				t.Errorf("StartAt = %q, Addr = %q", got, s.Addr())
+			}
+			v, err := dial(t, got).ReadHolding(t.Context(), stream.AddrSystemSOC, 1)
+			if err != nil || v[0] != 57 {
+				t.Fatalf("read via StartAt address = %v, %v; want [57]", v, err)
+			}
+			if _, err := s.StartAt(tc.addr); err == nil {
+				t.Error("second StartAt succeeded, want already started")
+			}
+		})
+	}
+}
+
+// fakeListener is a net.Listener bound, as far as its Addr says, to addr;
+// it accepts nothing and records Close.
+type fakeListener struct {
+	addr   net.Addr
+	closed chan struct{}
+}
+
+func (l *fakeListener) Accept() (net.Conn, error) {
+	<-l.closed
+	return nil, net.ErrClosed
+}
+
+func (l *fakeListener) Close() error {
+	select {
+	case <-l.closed:
+	default:
+		close(l.closed)
+	}
+	return nil
+}
+
+func (l *fakeListener) Addr() net.Addr { return l.addr }
+
+func TestStartAtRefusesNonLoopbackBind(t *testing.T) {
+	s := New(Synthetic())
+	t.Cleanup(func() { _ = s.Close() })
+	fake := &fakeListener{addr: &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 5020}, closed: make(chan struct{})}
+	s.listenTCP = func(network, addr string) (net.Listener, error) { return fake, nil }
+
+	got, err := s.StartAt("localhost:5020")
+	if err == nil || err.Error() != "mockdevice: listen address must be loopback" {
+		t.Fatalf("StartAt(localhost) bound to 192.0.2.1 = %q, %v; want the loopback error", got, err)
+	}
+	select {
+	case <-fake.closed:
+	default:
+		t.Error("the non-loopback listener was left open")
+	}
+	if s.Addr() != "" {
+		t.Errorf("Addr after a refused bind = %q, want empty", s.Addr())
+	}
+	s.listenTCP = net.Listen
+	if addr, err := s.Start(); err != nil || !strings.HasPrefix(addr, "127.0.0.1:") {
+		t.Errorf("Start after a refused bind = %q, %v; want a 127.0.0.1 address", addr, err)
+	}
+}
+
+func TestStartAtAfterClose(t *testing.T) {
+	s := New(nil)
+	_ = s.Close()
+	if _, err := s.StartAt("127.0.0.1:0"); err == nil {
+		t.Fatal("StartAt after Close succeeded, want an error")
 	}
 }

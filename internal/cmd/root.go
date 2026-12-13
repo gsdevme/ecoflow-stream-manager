@@ -59,10 +59,11 @@ func RunWith(ctx context.Context, args []string, getenv func(string) string, std
 	return root.ExecuteContext(ctx)
 }
 
-// newRootCommand returns the root command with its subcommands, each given
-// getenv and hooks. Run bare, the root prints its help; any positional
-// argument that is not a subcommand is an error. --version (or -v) prints
-// "ecoflow-stream-manager version <buildinfo.Version>".
+// newRootCommand returns the root command with its subcommands: capture and
+// serve are given getenv and hooks, and mock-device reads neither. Run
+// bare, the root prints its help; any positional argument that is not a
+// subcommand is an error. --version (or -v) prints "ecoflow-stream-manager
+// version <buildinfo.Version>".
 func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 	root := &cobra.Command{
 		Use:           binaryName,
@@ -74,6 +75,7 @@ func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 		RunE:          runRoot,
 	}
 	root.AddCommand(newCaptureCommand(getenv, hooks))
+	root.AddCommand(newMockDeviceCommand())
 	root.AddCommand(newServeCommand(getenv, hooks))
 	return root
 }
