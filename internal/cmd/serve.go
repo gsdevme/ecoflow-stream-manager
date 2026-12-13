@@ -210,14 +210,15 @@ func shutdownHTTP(ctx context.Context, srv *http.Server, log *slog.Logger) {
 
 // dialFunc returns the poller's DialFunc: each call opens a Modbus TCP
 // connection to addr with unitID and timeout. modbus.Dial's errors and the
-// client's read errors never name addr. On error the Conn is a literal nil,
-// never a typed-nil *modbus.Client.
+// client's read errors never name addr. The Conn is a readOnlyConn, which
+// has no write method, so no type assertion on it reaches the client's
+// WriteRegister. On error the Conn is a literal nil.
 func dialFunc(addr string, unitID uint8, timeout time.Duration) poller.DialFunc {
 	return func(ctx context.Context) (poller.Conn, error) {
 		c, err := modbus.Dial(ctx, addr, unitID, timeout)
 		if err != nil {
 			return nil, err
 		}
-		return c, nil
+		return readOnlyConn{r: c, c: c}, nil
 	}
 }

@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"context"
+	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"testing"
@@ -68,4 +71,44 @@ func TestDialFuncReadErrorNamesNoAddress(t *testing.T) {
 		t.Fatal("err = nil, want a read error after the device closed")
 	}
 	assertNoAddress(t, err.Error(), addr)
+}
+
+// registerWriter is the write method the poller's control seam will assert
+// for; a connection held outside control must never satisfy it.
+type registerWriter interface {
+	WriteRegister(ctx context.Context, addr, value uint16) error
+}
+
+func TestDialFuncConnCannotWrite(t *testing.T) {
+	mock := mockdevice.New(mockdevice.Synthetic())
+	addr, err := mock.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mock.Close() })
+	conn, err := dialFunc(addr, 1, time.Second)(t.Context())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, ok := conn.(registerWriter); ok {
+		t.Fatalf("dialFunc returned %T, which has a WriteRegister method", conn)
+	}
+}
+
+func TestCaptureSessionCannotWrite(t *testing.T) {
+	mock := mockdevice.New(mockdevice.Synthetic())
+	addr, err := mock.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mock.Close() })
+	s := &session{addr: addr, unitID: 1, timeout: time.Second, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := s.connect(t.Context()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer s.close()
+	if _, ok := any(s.current).(registerWriter); ok {
+		t.Fatalf("session holds %T, which has a WriteRegister method", s.current)
+	}
 }

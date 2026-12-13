@@ -215,20 +215,33 @@ func startMock(cmd string, hooks Hooks) (*mockdevice.Server, error) {
 	return srv, nil
 }
 
+// readCloser is how capture holds a connection: reads and Close only, so
+// nothing in capture can reach a write method.
+type readCloser interface {
+	stream.Reader
+	io.Closer
+}
+
 // session owns every connection one capture opens to its target. Each goes
 // through modbus.Dial, whose errors never name the address, and nothing here
-// adds the address to an error or a log record.
+// adds the address to an error or a log record. Every connection is held
+// behind readOnlyConn, so capture cannot write.
 type session struct {
 	addr    string
 	unitID  uint8
 	timeout time.Duration
 	log     *slog.Logger
-	current *modbus.Client
+	current readCloser
 }
 
-// dial opens a new connection to the target.
-func (s *session) dial(ctx context.Context) (*modbus.Client, error) {
-	return modbus.Dial(ctx, s.addr, s.unitID, s.timeout)
+// dial opens a new read-only connection to the target. On error the result
+// is a literal nil.
+func (s *session) dial(ctx context.Context) (readCloser, error) {
+	c, err := modbus.Dial(ctx, s.addr, s.unitID, s.timeout)
+	if err != nil {
+		return nil, err
+	}
+	return readOnlyConn{r: c, c: c}, nil
 }
 
 // connect opens the main connection.

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/modbus"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
 )
 
 // testTimeout is the per-call timeout for tests that do not exercise timing;
@@ -104,6 +105,15 @@ func ok(data ...byte) replyFunc {
 // exception answers a request with a function 03 exception response.
 func exception(code byte) replyFunc {
 	return func(req []byte) []byte { return frame(txOf(req), 0, req[6], 0x83, code) }
+}
+
+// echo answers a request with its own 12 bytes: a well-formed function 06
+// response.
+func echo(req []byte) []byte { return bytes.Clone(req) }
+
+// excWrite answers a request with a function 06 exception response.
+func excWrite(code byte) replyFunc {
+	return func(req []byte) []byte { return frame(txOf(req), 0, req[6], 0x86, code) }
 }
 
 func TestReadHoldingRequestFrame(t *testing.T) {
@@ -472,6 +482,165 @@ func TestOnlyFunction03OnTheWire(t *testing.T) {
 	}
 }
 
+func TestWriteRegisterRequestFrame(t *testing.T) {
+	c, d := newFake(t, testTimeout, echo)
+	if err := c.WriteRegister(t.Context(), 45650, 0xFF6A); err != nil {
+		t.Fatalf("WriteRegister: %v", err)
+	}
+	got := d.received()
+	want := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x01, 0x06, 0xB2, 0x52, 0xFF, 0x6A}
+	if len(got) != 1 || !bytes.Equal(got[0], want) {
+		t.Fatalf("request frames = % X, want one frame % X", got, want)
+	}
+}
+
+func TestWriteRegisterRejectsBadEcho(t *testing.T) {
+	tests := []struct {
+		name string
+		pdu  []byte
+	}{
+		{"address", []byte{0x06, 0xB2, 0x53, 0xFF, 0x6A}},
+		{"value", []byte{0x06, 0xB2, 0x52, 0xFF, 0x6B}},
+		{"function 03", []byte{0x03, 0x02, 0xFF, 0x6A}},
+		{"exception 0x83", []byte{0x83, 0x02}},
+		{"short", []byte{0x06, 0xB2, 0x52, 0xFF}},
+		{"long", []byte{0x06, 0xB2, 0x52, 0xFF, 0x6A, 0x00}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := func(req []byte) []byte { return frame(txOf(req), 0, req[6], tt.pdu...) }
+			c, d := newFake(t, testTimeout, reply, ok(0x00, 0x01))
+			err := c.WriteRegister(t.Context(), 45650, 0xFF6A)
+			if !errors.Is(err, modbus.ErrProtocol) {
+				t.Fatalf("WriteRegister error = %v, want ErrProtocol", err)
+			}
+			_, err = c.ReadHolding(t.Context(), 40002, 1)
+			if err == nil || !strings.Contains(err.Error(), "unusable") {
+				t.Fatalf("ReadHolding after a bad echo = %v, want the client unusable", err)
+			}
+			if n := len(d.received()); n != 1 {
+				t.Fatalf("device received %d frames, want 1: no request after the protocol error", n)
+			}
+		})
+	}
+}
+
+func TestWriteRegisterException(t *testing.T) {
+	c, _ := newFake(t, testTimeout, excWrite(0x02), ok(0x12, 0x34))
+	err := c.WriteRegister(t.Context(), 45649, 1)
+	var exc *modbus.ExceptionError
+	if !errors.As(err, &exc) {
+		t.Fatalf("WriteRegister error = %v, want *ExceptionError", err)
+	}
+	if exc.Function != modbus.FuncWriteSingle || exc.Code != 2 {
+		t.Errorf("ExceptionError = %+v, want Function 6, Code 2", *exc)
+	}
+	if code, ok := stream.ExceptionCode(err); code != 2 || !ok {
+		t.Errorf("stream.ExceptionCode = (%d, %t), want (2, true)", code, ok)
+	}
+	got, err := c.ReadHolding(t.Context(), 40002, 1)
+	if err != nil {
+		t.Fatalf("ReadHolding after a write exception: %v", err)
+	}
+	if len(got) != 1 || got[0] != 0x1234 {
+		t.Fatalf("ReadHolding after a write exception = %#04x, want [0x1234]", got)
+	}
+}
+
+func TestWriteRegisterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := newFake(t, 50*time.Millisecond)
+		start := time.Now()
+		err := c.WriteRegister(t.Context(), 40608, 1)
+		if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WriteRegister error = %v, want a deadline error", err)
+		}
+		if elapsed := time.Since(start); elapsed != 50*time.Millisecond {
+			t.Fatalf("WriteRegister returned after %v, want 50ms", elapsed)
+		}
+		if _, err := c.ReadHolding(t.Context(), 40002, 1); err == nil || !strings.Contains(err.Error(), "unusable") {
+			t.Fatalf("ReadHolding after a write timeout = %v, want the client unusable", err)
+		}
+	})
+}
+
+func TestWriteRegisterContextCancelUnblocks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := newFake(t, time.Hour)
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			cancel()
+		}()
+		start := time.Now()
+		err := c.WriteRegister(ctx, 40608, 1)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("WriteRegister error = %v, want context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed != 10*time.Millisecond {
+			t.Fatalf("WriteRegister returned after %v, want 10ms", elapsed)
+		}
+		if _, err := c.ReadHolding(t.Context(), 40002, 1); err == nil || !strings.Contains(err.Error(), "unusable") {
+			t.Fatalf("ReadHolding after a cancelled write = %v, want the client unusable", err)
+		}
+	})
+}
+
+// TestOnlyFunctions03And06OnTheWire drives reads and writes, accepted and
+// refused, through one session and checks that every frame carries function
+// 03 or 06, and that the function 06 frames are exactly the writes made.
+func TestOnlyFunctions03And06OnTheWire(t *testing.T) {
+	c, d := newFake(t, testTimeout,
+		ok(0x00, 0x01),
+		echo,
+		excWrite(0x02),
+		exception(0x02),
+		echo,
+		ok(0x00, 0x00, 0x00, 0x96),
+		echo,
+	)
+	ctx := t.Context()
+	if _, err := c.ReadHolding(ctx, 40002, 1); err != nil {
+		t.Fatalf("ReadHolding: %v", err)
+	}
+	if err := c.WriteRegister(ctx, 45650, 150); err != nil {
+		t.Fatalf("WriteRegister target: %v", err)
+	}
+	if err := c.WriteRegister(ctx, 45649, 7); err == nil {
+		t.Fatal("refused WriteRegister succeeded")
+	}
+	if _, err := c.ReadHolding(ctx, 50000, 1); err == nil {
+		t.Fatal("ReadHolding of an exception succeeded")
+	}
+	if err := c.WriteRegister(ctx, 45649, 1); err != nil {
+		t.Fatalf("WriteRegister control point: %v", err)
+	}
+	if _, err := c.ReadHolding(ctx, 45649, 2); err != nil {
+		t.Fatalf("ReadHolding control registers: %v", err)
+	}
+	if err := c.WriteRegister(ctx, 40608, 1); err != nil {
+		t.Fatalf("WriteRegister heartbeat: %v", err)
+	}
+
+	frames := d.received()
+	if len(frames) != 7 {
+		t.Fatalf("device received %d frames, want 7", len(frames))
+	}
+	writes := map[int]bool{1: true, 2: true, 4: true, 6: true}
+	for i, f := range frames {
+		switch {
+		case len(f) != 12:
+			t.Errorf("frame %d = % X, want 12 bytes", i, f)
+		case f[7] == modbus.FuncWriteSingle && !writes[i]:
+			t.Errorf("frame %d = % X carries function 0x06 but was not a WriteRegister", i, f)
+		case f[7] == modbus.FuncReadHolding && writes[i]:
+			t.Errorf("frame %d = % X carries function 0x03 but was a WriteRegister", i, f)
+		case f[7] != modbus.FuncReadHolding && f[7] != modbus.FuncWriteSingle:
+			t.Errorf("frame %d = % X, want function 0x03 or 0x06 at byte 7", i, f)
+		}
+	}
+}
+
 // TestHostNeverInErrors dials real loopback sockets: the device host must
 // never appear in error text, which the capture logs and records.
 func TestHostNeverInErrors(t *testing.T) {
@@ -520,6 +689,43 @@ func TestHostNeverInErrors(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "127.0.0.1") {
 			t.Fatalf("ReadHolding error %q contains the host", err)
+		}
+	})
+	t.Run("write", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		addr := ln.Addr().String()
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatalf("SplitHostPort: %v", err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}()
+		t.Cleanup(func() {
+			_ = ln.Close()
+			<-done
+		})
+		c, err := modbus.Dial(t.Context(), addr, 1, time.Second)
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		<-done
+		err = c.WriteRegister(t.Context(), 40608, 1)
+		_ = c.Close()
+		if err == nil {
+			t.Fatal("WriteRegister to a closed peer succeeded")
+		}
+		if strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), ":"+port) {
+			t.Fatalf("WriteRegister error %q names the host or port", err)
 		}
 	})
 }

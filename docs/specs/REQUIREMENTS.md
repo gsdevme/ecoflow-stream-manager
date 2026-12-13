@@ -68,7 +68,7 @@ this file in the same change as the behaviour.
 
 ## MB — Modbus client
 
-- **REQ-MB-01** The `Client`, from `Dial` or `NewClient`, sends Modbus function 03 only: one function builds every request frame with the fixed `FuncReadHolding` code, and no write function exists. → `internal/modbus/client.go`
+- **REQ-MB-01** The `Client` sends function 03, and function 06 only through `WriteRegister`; one function builds every frame from those two fixed codes; there is no function 16 and no generic way to send another code. → `internal/modbus/client.go`
 - **REQ-MB-02** `ReadHolding` rejects a count of 0, above `MaxReadCount` (125), or one that runs past register 65535 with `ErrCount`, before sending anything. → `internal/modbus/client.go`
 - **REQ-MB-03** Requests use MBAP framing with an incrementing transaction ID and the configured unit ID, and the address goes on the wire as given. → `internal/modbus/client.go`
 - **REQ-MB-04** A Modbus exception response is returned as `*ExceptionError{Function, Code}`, matchable with `errors.As`, naming codes 1–4, exposing `ExceptionCode()`, and leaving the client usable. → `internal/modbus/errors.go`
@@ -77,6 +77,7 @@ this file in the same change as the behaviour.
 - **REQ-MB-07** Calls are serialised with a channel semaphore so one request is in flight at a time and a queued call stays cancellable. → `internal/modbus/client.go`
 - **REQ-MB-08** Each call is bounded by the earlier of its context deadline and the client timeout, and cancelling the context unblocks it; `Dial` is bounded by the timeout and its context. → `internal/modbus/client.go`
 - **REQ-MB-09** Errors from `Dial`, reads, writes and `Close` never contain the device address: network errors are reduced to their operation and cause and the host is replaced with `REDACTED`. → `internal/modbus/client.go`
+- **REQ-MB-10** `WriteRegister` sends function 06 with the address and value as given; a response that is not function 06 echoing both exactly, or an exception with a function code other than 0x86, is an error wrapping `ErrProtocol`; a 0x86 exception is `*ExceptionError{Function: 0x06}`; the semaphore, timeout, cancellation and unusable-after-error rules of reads apply. → `internal/modbus/client.go`
 
 ## RM — Register map
 
@@ -95,6 +96,7 @@ this file in the same change as the behaviour.
 - **REQ-RM-13** Each register's status is set from the committed capture `internal/stream/testdata/ac5000-capture.json` (2026-12-06, firmware 1.1.7.34): a pack 2 or pack 3 register that raises an exception or reads zero or empty is `not_fitted`, any other exception is `absent`, a read that disagrees with the catalog is `mismatch`, any other successful read is `confirmed`, and the never-read `heartbeat` stays `documented`. → `internal/stream/table.go`
 - **REQ-RM-14** `RegistersIn` and `DecodeSpan` accept only a span that exactly tiles readable registers, rejecting an empty span, a split register, a gap address or a write-only register with an error wrapping `ErrSpan`; `DecodeSpan` then rejects a word count other than the span's with `ErrWordCount`. → `internal/stream/span.go`
 - **REQ-RM-15** `Masked` hides a sensitive value: a sensitive string keeps its first four bytes and its length with every later byte `X`, any other sensitive value becomes the zero value of its type, and a non-sensitive value is unchanged; `Fixture.Redact` applies the same rule. → `internal/stream/mask.go`
+- **REQ-RM-16** `ControlWritable` is true for exactly `control_point` (45649), `battery_target_power` (45650) and `heartbeat` (40608). → `internal/stream/table.go`
 
 ## CP — Capture
 
