@@ -2,8 +2,9 @@
 // through controlDialFunc, whose controlConn is the only connection holder
 // with a write method, and that method refuses, before anything is sent,
 // every write outside the three control registers and their values. The
-// plan store reaches the poller through storeController and the publisher
-// through planDocument, so neither package imports internal/control.
+// plan store reaches the poller through storeController, the publisher
+// through planDocument and the status page through controlStatus, so none
+// of those packages imports internal/control.
 
 package cmd
 
@@ -16,6 +17,7 @@ import (
 	"github.com/gsdevme/ecoflow-stream-manager/internal/modbus"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/poller"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/publisher"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
 )
@@ -123,4 +125,36 @@ func planDocument(s *control.Store, src publisher.SnapshotSource) func(time.Time
 		}
 		return doc, true
 	}
+}
+
+// controlStatus returns the status page's Control function for s: each call
+// copies s's view at the current time into a server.ControlStatus.
+func controlStatus(s *control.Store) func() server.ControlStatus {
+	return func() server.ControlStatus {
+		v := s.View(time.Now())
+		st := server.ControlStatus{
+			Recovery:      string(v.Recovery),
+			Revision:      v.Plan.Revision,
+			Source:        string(v.Plan.Source),
+			AcceptedAt:    v.Plan.AcceptedAt,
+			MaxChargeW:    v.Limits.MaxChargeW,
+			MaxDischargeW: v.Limits.MaxDischargeW,
+		}
+		for _, w := range v.Windows {
+			st.Windows = append(st.Windows, controlWindow(w))
+		}
+		if v.Active != nil {
+			a := controlWindow(*v.Active)
+			st.Active = &a
+		}
+		if v.Rejected != nil {
+			st.LastRejection, st.LastRejectionAt = v.Rejected.Reason, v.Rejected.At
+		}
+		return st
+	}
+}
+
+// controlWindow copies w's mode, power and times into a server.ControlWindow.
+func controlWindow(w control.Window) server.ControlWindow {
+	return server.ControlWindow{Mode: string(w.Mode), PowerW: w.PowerW, From: w.From, Until: w.Until}
 }

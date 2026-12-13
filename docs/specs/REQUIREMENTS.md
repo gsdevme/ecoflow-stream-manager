@@ -187,6 +187,7 @@ this file in the same change as the behaviour.
 - **REQ-HS-07** All routes are registered in one route table, `addRoutes`. → `internal/server/routes.go`
 - **REQ-HS-08** An unknown path gets 404 and a wrong method 405; every GET route also answers HEAD. → `internal/server/routes.go`
 - **REQ-HS-09** The status page has an MQTT section (state, including `waiting for device identity`, device ID, last publish, publish failures, last error and its time), shown as off when the server has no MQTT status function; the typed section labels `system_consumption_power` and `energy_home_consumption` as "AC output"; `/readyz` ignores MQTT. → `internal/server/page.go`
+- **REQ-HS-10** The status page has a Control section (state, plan and recovery, active and queued windows, last rejection, last release with its time, read-back, heartbeat, write counts, last error, caps), shown as off when the server has no control function; it has no form; `/readyz` ignores control. → `internal/server/page.go`
 
 ## LC — `serve` lifecycle
 
@@ -197,7 +198,7 @@ this file in the same change as the behaviour.
 - **REQ-LC-05** The device address is never logged, rendered or put in an error; the HTTP listen address may be logged. → `internal/cmd/serve.go`
 - **REQ-LC-06** MQTT is on in live mode only when `MQTT_BROKER_URL` is set, and `mqtt off` is logged otherwise; mock mode never builds a broker client. → `internal/cmd/mqtt.go`
 - **REQ-LC-07** With control off the dial adapter returns a connection with no write method; with control on it refuses, before sending, any address outside `stream.ControlWritable`, a control point other than 0 or 1, a heartbeat other than 1 and a target beyond ±2500 W, with an error wrapping `poller.ErrWriteRefused`. → `internal/cmd/conn.go`, `internal/cmd/control.go`
-- **REQ-LC-08** With control on, `serve` builds the store with the caps, passes its adapter to the poller, the plan document and subscriptions to the bridge, and logs `control on`; in mock mode it closes recovery at start and calls `Hooks.OnInbound` with a dispatcher for the two plan topics. → `internal/cmd/serve.go`
+- **REQ-LC-08** With control on, `serve` builds the store with the caps, passes its adapter to the poller, the plan document and subscriptions to the bridge and its status to the page, and logs `control on`; in mock mode it closes recovery at start and calls `Hooks.OnInbound` with a dispatcher for the two plan topics. → `internal/cmd/serve.go`
 
 ## DP — Deployment
 

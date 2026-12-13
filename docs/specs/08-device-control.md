@@ -709,7 +709,8 @@ and `Changed` is the store's channel. With control off the poller gets a nil
 **Start-up.** With control on, `serve` logs `control on` (Info,
 `max_charge_w`, `max_discharge_w`) after `serve starting`, builds the store
 with the caps and the default limits, dials through `controlDialFunc`, and
-gives the store to the poller and to the MQTT bridge. The poller starts as
+gives the store to the poller and to the MQTT bridge, and its status
+(`controlStatus`) to the status page. The poller starts as
 before; its first cycle releases any stale override before MQTT has
 connected.
 
@@ -767,3 +768,38 @@ MQTT teardown, and the poller closes the device connection (and `serve` the
 mock device) only after it. At the 10 s `DEVICE_TIMEOUT` cap the release is
 done by 13 s; the MQTT teardown takes at most 15 s and HTTP shutdown 5 s
 more, 20 s in all.
+
+## Status page
+
+The status page shows a read-only **Control** section after MQTT.
+`server.Options.Control` is a `func() ControlStatus`, nil with control off;
+`ControlStatus` and `ControlWindow` are plain values defined in
+`internal/server`, so the server imports neither the store nor
+`internal/cmd`. `controlStatus(store)` in `internal/cmd` copies the store's
+view at the current time into one: recovery, revision, source, accepted at,
+the windows not yet ended (the active one included), the active window, the
+last rejection and its time, and the two caps. The device side is the
+snapshot's `Control`. The function is called once per render, and both the
+rows and the table come from that one value.
+
+| Row | Shows |
+|---|---|
+| State | `off` with control off; else the state, `: <reason>` when set (for example `off: connection cannot write`), and ` since <time> (<age>)` |
+| Plan | the recovery, with `unavailable` shown as `unavailable: plan not subscribed` (a refused subscribe or an idle bridge); then `, revision <n>, <source>, accepted <time>` once a plan has a revision |
+| Active window | `<mode> <power> W until <time>`, or `—` |
+| Last rejection | `<reason> at <time>`, or `—` |
+| Last release | `<reason> at <time> (<age>)`, or `—` before the first release in this process |
+| Read-back | `point <p>, target <t> W, <age>` from the last control read, or `—` before it |
+| Heartbeat | `<time> (<age>), <count>`, or `—` before the first heartbeat |
+| Writes | `<writes>, <failures> failed, streak <n>` |
+| Last error | `<text> at <time>`, or `—` |
+| Limits | `charge <n> W, discharge <n> W` |
+
+With control off (no function, or a snapshot whose `Control` is not
+enabled) every row but `State` is `—`. Below the rows, under
+**Queued windows**, a table of mode, power, from and until lists the
+windows other than the active one (matched by its from and until, not by
+the server's clock), or `None queued.`
+
+No form, no JavaScript and no new route; every value, a rejection reason
+included, is escaped template text. `/readyz` ignores control entirely.

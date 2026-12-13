@@ -8,11 +8,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/control"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/poller"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry/telemetrytest"
@@ -196,6 +198,48 @@ func TestPlanDocumentWaitsForRecovery(t *testing.T) {
 	if !reflect.DeepEqual(b, want) {
 		t.Errorf("planDocument = %s, want %s", b, want)
 	}
+}
+
+func TestControlStatusAdapter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		time.Sleep(time.Until(now))
+		s := control.NewStore(control.DefaultLimits(1000, 800))
+		s.CloseRecovery(now)
+		if _, _, err := s.Command([]byte(`{"windows":[{"mode":"discharge","power":400,"until":"2026-12-13T13:00:00Z"},{"mode":"charge","power":200,"from":"2026-12-13T14:00:00Z","until":"2026-12-13T15:00:00Z"}]}`), now); err != nil {
+			t.Fatalf("Command: %v", err)
+		}
+		rejectedAt := now.Add(time.Minute)
+		_, _, rej := s.Command([]byte(`{"windows":[{"mode":"idle","power":400,"until":"2026-12-13T13:00:00Z"}]}`), rejectedAt)
+		if rej == nil {
+			t.Fatal("Command accepted mode idle")
+		}
+		time.Sleep(2 * time.Minute)
+
+		got := controlStatus(s)()
+		active := server.ControlWindow{Mode: "discharge", PowerW: 400, From: now, Until: now.Add(time.Hour)}
+		want := server.ControlStatus{
+			Recovery:   "none",
+			Revision:   s.View(now).Plan.Revision,
+			Source:     "command",
+			AcceptedAt: now,
+			Windows: []server.ControlWindow{
+				active,
+				{Mode: "charge", PowerW: 200, From: now.Add(2 * time.Hour), Until: now.Add(3 * time.Hour)},
+			},
+			Active:          &active,
+			LastRejection:   rej.Error(),
+			LastRejectionAt: rejectedAt,
+			MaxChargeW:      1000,
+			MaxDischargeW:   800,
+		}
+		if want.Revision == 0 {
+			t.Fatal("accepted plan has revision 0")
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("controlStatus =\n%+v\nwant\n%+v", got, want)
+		}
+	})
 }
 
 func TestRuntimeOf(t *testing.T) {

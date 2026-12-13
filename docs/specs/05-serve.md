@@ -194,6 +194,18 @@ fast interval (in whole seconds, at least 1). From top to bottom:
   client that could not be built shows `disconnected`). The serial number,
   the broker's host and the MQTT password never appear. `/readyz` ignores
   MQTT.
+- **Control**: rows for state, plan, active window, last rejection, last
+  release, read-back, heartbeat, writes, last error and limits, then a
+  **Queued windows** table (mode, power, from, until, the active window
+  left out) or `None queued.` With control off every row but `State: off`
+  is `—`. The rows' table has a fixed 9.5rem label column, unlike Link and
+  MQTT, so the short values start beside their labels whether control is on
+  or off, and the section's long values wrap anywhere rather than overflow
+  a narrow screen. The plan side comes from `Options.Control`, a function returning
+  a plain `ControlStatus` called once per render; the device side from the
+  snapshot's `Control`. Read-only: no form, no JavaScript, no new route;
+  every value is escaped template text. `/readyz` ignores control. See
+  `08-device-control.md` `## Status page`.
 - **Tiers**: for identity, fast and slow, the interval, last complete pass,
   its age, the last pass's duration, and passes, partial passes, exceptions
   and overruns.

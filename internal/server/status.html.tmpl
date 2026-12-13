@@ -29,6 +29,9 @@ td.err { color: var(--warn); }
 dl.summary { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; }
 dl.summary dt { color: var(--muted); }
 dl.summary dd { margin: 0; }
+table.kv { table-layout: fixed; }
+table.kv th { width: 9.5rem; }
+section.control td { overflow-wrap: anywhere; }
 .typed { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 0 1.5rem; }
 </style>
 </head>
@@ -61,6 +64,22 @@ dl.summary dd { margin: 0; }
 {{range .MQTT}}<tr><th scope="row">{{.Label}}</th><td>{{.Value}}</td></tr>
 {{end}}</tbody>
 </table></div>
+</section>
+
+<section class="control">
+<h2>Control</h2>
+<div class="scroll"><table class="kv">
+<tbody>
+{{range .Control}}<tr><th scope="row">{{.Label}}</th><td>{{.Value}}</td></tr>
+{{end}}</tbody>
+</table></div>
+<h3>Queued windows</h3>
+{{if .ControlWindows}}<div class="scroll"><table>
+<thead><tr><th scope="col">Mode</th><th scope="col">Power</th><th scope="col">From</th><th scope="col">Until</th></tr></thead>
+<tbody>
+{{range .ControlWindows}}<tr><td>{{.Mode}}</td><td class="num">{{.Power}}</td><td>{{.From}}</td><td>{{.Until}}</td></tr>
+{{end}}</tbody>
+</table></div>{{else}}<p class="muted">None queued.</p>{{end}}
 </section>
 
 <section>

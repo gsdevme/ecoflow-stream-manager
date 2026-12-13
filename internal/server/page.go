@@ -37,6 +37,9 @@ type statusView struct {
 	RefreshSeconds int
 	Link           []fieldView
 	MQTT           []fieldView
+	Control        []fieldView
+	// ControlWindows are the queued plan windows, the active one excluded.
+	ControlWindows []controlWindowView
 	Tiers          []tierView
 	// Minutes holds only the minutes past the hour with a non-zero count.
 	Minutes      []minuteView
@@ -52,6 +55,11 @@ type statusView struct {
 // fieldView is one labelled value.
 type fieldView struct {
 	Label, Value, Unit string
+}
+
+// controlWindowView is one row of the queued windows table.
+type controlWindowView struct {
+	Mode, Power, From, Until string
 }
 
 // groupView is one subsystem of the typed core.
@@ -99,7 +107,8 @@ type oddityView struct {
 }
 
 // buildStatusView formats snap, as of now, for the status page, with the
-// MQTT section from opts.MQTT, called once.
+// MQTT section from opts.MQTT and the Control section from opts.Control and
+// snap.Control, each function called once.
 func buildStatusView(snap *telemetry.Snapshot, opts Options, now time.Time) statusView {
 	_, ready := snap.Readiness(now)
 	v := statusView{
@@ -114,6 +123,7 @@ func buildStatusView(snap *telemetry.Snapshot, opts Options, now time.Time) stat
 		LinkDown:       linkDown(snap.Link, now),
 		Typed:          typedGroups(snap, now),
 	}
+	v.Control, v.ControlWindows = controlView(opts.Control, snap.Control, now)
 	for _, ts := range snap.Tiers {
 		v.Tiers = append(v.Tiers, tierRow(ts, now))
 	}
@@ -186,6 +196,131 @@ func mqttFields(f func() MQTTStatus, now time.Time) []fieldView {
 		{Label: "Last error", Value: orDash(st.LastError)},
 		{Label: "Last error at", Value: formatTimeAge(st.LastErrorAt, now)},
 	}
+}
+
+// controlView formats the Control section: its rows and the queued windows
+// table, both from the one ControlStatus f returns (f is called once when
+// not nil) and the poller's status c, with ages at now. A nil f or a c that
+// is not enabled shows the state as off, every other row as a dash and no
+// queued window.
+func controlView(f func() ControlStatus, c telemetry.Control, now time.Time) ([]fieldView, []controlWindowView) {
+	if f == nil {
+		return controlRows("off"), nil
+	}
+	st := f()
+	if !c.Enabled {
+		return controlRows("off"), nil
+	}
+	return controlRows(
+		controlState(c, now),
+		controlPlan(st),
+		activeWindow(st.Active),
+		textAt(st.LastRejection, formatTime(st.LastRejectionAt)),
+		textAt(string(c.LastReleaseReason), formatTimeAge(c.LastReleaseAt, now)),
+		readBack(c, now),
+		heartbeat(c, now),
+		strconv.Itoa(c.Writes)+", "+strconv.Itoa(c.WriteFailures)+" failed, streak "+strconv.Itoa(c.Streak),
+		textAt(c.LastError, formatTime(c.LastErrorAt)),
+		"charge "+strconv.Itoa(st.MaxChargeW)+" W, discharge "+strconv.Itoa(st.MaxDischargeW)+" W",
+	), queuedWindows(st)
+}
+
+// controlLabels are the Control section's row labels, in order.
+var controlLabels = [...]string{"State", "Plan", "Active window", "Last rejection", "Last release",
+	"Read-back", "Heartbeat", "Writes", "Last error", "Limits"}
+
+// controlRows pairs values with controlLabels in order, showing a dash for
+// every row past the last value.
+func controlRows(values ...string) []fieldView {
+	rows := make([]fieldView, len(controlLabels))
+	for i, l := range controlLabels {
+		rows[i] = fieldView{Label: l, Value: dash}
+		if i < len(values) {
+			rows[i].Value = values[i]
+		}
+	}
+	return rows
+}
+
+// controlState formats the reconcile state, its reason when set and since
+// when, with the age at now.
+func controlState(c telemetry.Control, now time.Time) string {
+	s := c.State
+	if c.Reason != "" {
+		s += ": " + c.Reason
+	}
+	if !c.Since.IsZero() {
+		s += " since " + formatTimeAge(c.Since, now)
+	}
+	return s
+}
+
+// controlPlan formats the recovery state, then the plan's revision, source
+// and acceptance time once a plan has been accepted.
+func controlPlan(st ControlStatus) string {
+	s := st.Recovery
+	if s == "unavailable" {
+		s += ": plan not subscribed"
+	}
+	if st.Revision != 0 {
+		s += ", revision " + strconv.FormatUint(st.Revision, 10) + ", " + st.Source + ", accepted " + formatTime(st.AcceptedAt)
+	}
+	return s
+}
+
+// activeWindow formats w as "<mode> <power> W until <time>", or a dash for
+// nil.
+func activeWindow(w *ControlWindow) string {
+	if w == nil {
+		return dash
+	}
+	return w.Mode + " " + strconv.Itoa(w.PowerW) + " W until " + formatTime(w.Until)
+}
+
+// textAt formats text followed by " at " and at, or a dash when text is
+// empty.
+func textAt(text, at string) string {
+	if text == "" {
+		return dash
+	}
+	return text + " at " + at
+}
+
+// readBack formats the last control read with its age at now, or a dash
+// when control has never been read.
+func readBack(c telemetry.Control, now time.Time) string {
+	if c.ReadAt.IsZero() {
+		return dash
+	}
+	return "point " + strconv.FormatInt(c.PointRead, 10) + ", target " + strconv.FormatInt(c.TargetRead, 10) +
+		" W, " + formatAge(now.Sub(c.ReadAt))
+}
+
+// heartbeat formats the last heartbeat's time and age at now and the count,
+// or a dash before the first heartbeat.
+func heartbeat(c telemetry.Control, now time.Time) string {
+	if c.LastHeartbeat.IsZero() {
+		return dash
+	}
+	return formatTimeAge(c.LastHeartbeat, now) + ", " + strconv.Itoa(c.Heartbeats)
+}
+
+// queuedWindows formats st's windows other than the active one, matched by
+// its from and until rather than by the clock.
+func queuedWindows(st ControlStatus) []controlWindowView {
+	var rows []controlWindowView
+	for _, w := range st.Windows {
+		if st.Active != nil && w.From.Equal(st.Active.From) && w.Until.Equal(st.Active.Until) {
+			continue
+		}
+		rows = append(rows, controlWindowView{
+			Mode:  w.Mode,
+			Power: strconv.Itoa(w.PowerW) + " W",
+			From:  formatTime(w.From),
+			Until: formatTime(w.Until),
+		})
+	}
+	return rows
 }
 
 // tierRow formats one tier's pass history.

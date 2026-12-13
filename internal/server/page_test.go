@@ -252,6 +252,153 @@ func TestMQTTFieldsLabels(t *testing.T) {
 	}
 }
 
+// ctlNow is the time every Control section in this file is built at.
+var ctlNow = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+// ctlAt returns ctlNow plus d.
+func ctlAt(d time.Duration) time.Time { return ctlNow.Add(d) }
+
+func TestControlFields(t *testing.T) {
+	active := ControlWindow{Mode: "charge", PowerW: 200, From: ctlAt(-10 * time.Minute), Until: ctlAt(time.Hour)}
+	queued := []ControlWindow{
+		{Mode: "discharge", PowerW: 400, From: ctlAt(2 * time.Hour), Until: ctlAt(3 * time.Hour)},
+		{Mode: "charge", PowerW: 1000, From: ctlAt(4 * time.Hour), Until: ctlAt(5 * time.Hour)},
+	}
+	idle := telemetry.Control{Enabled: true, State: telemetry.ControlIdle, Since: ctlAt(-62 * time.Second)}
+	caps := func(st ControlStatus) func() ControlStatus {
+		st.MaxChargeW, st.MaxDischargeW = 1000, 800
+		return func() ControlStatus { return st }
+	}
+	offRows := []string{"off", "—", "—", "—", "—", "—", "—", "—", "—", "—"}
+	const limits = "charge 1000 W, discharge 800 W"
+	cases := []struct {
+		name       string
+		f          func() ControlStatus
+		c          telemetry.Control
+		want       []string // the ten values, in row order
+		wantQueued []controlWindowView
+	}{
+		{name: "no func", f: nil, c: idle, want: offRows},
+		{name: "not enabled", f: caps(ControlStatus{Recovery: "none"}), c: telemetry.Control{}, want: offRows},
+		{name: "idle", f: caps(ControlStatus{Recovery: "none"}), c: idle, want: []string{
+			"idle since 2026-12-13 11:58:58 UTC (1m2s ago)", "none", "—", "—", "—", "—", "—",
+			"0, 0 failed, streak 0", "—", limits,
+		}},
+		{name: "holding", f: caps(ControlStatus{
+			Recovery: "none", Revision: 3, Source: "command", AcceptedAt: ctlAt(-10 * time.Minute),
+			Windows: append([]ControlWindow{active}, queued...), Active: &active,
+		}), c: telemetry.Control{
+			Enabled: true, State: telemetry.ControlHolding, Since: ctlAt(-5 * time.Minute),
+			PointRead: 1, TargetRead: -200, ReadAt: ctlAt(-2 * time.Second),
+			LastHeartbeat: ctlAt(-4 * time.Second), Heartbeats: 15, Writes: 17,
+			LastReleaseReason: telemetry.ReleaseWindowEnded, LastReleaseAt: ctlAt(-20 * time.Minute),
+		}, want: []string{
+			"holding since 2026-12-13 11:55:00 UTC (5m0s ago)",
+			"none, revision 3, command, accepted 2026-12-13 11:50:00 UTC",
+			"charge 200 W until 2026-12-13 13:00:00 UTC",
+			"—",
+			"window_ended at 2026-12-13 11:40:00 UTC (20m0s ago)",
+			"point 1, target -200 W, 2s ago",
+			"2026-12-13 11:59:56 UTC (4s ago), 15",
+			"17, 0 failed, streak 0",
+			"—",
+			limits,
+		}, wantQueued: []controlWindowView{
+			{Mode: "discharge", Power: "400 W", From: "2026-12-13 14:00:00 UTC", Until: "2026-12-13 15:00:00 UTC"},
+			{Mode: "charge", Power: "1000 W", From: "2026-12-13 16:00:00 UTC", Until: "2026-12-13 17:00:00 UTC"},
+		}},
+		{name: "fault", f: caps(ControlStatus{Recovery: "recovered", Revision: 2, Source: "recovered", AcceptedAt: ctlAt(-time.Hour)}),
+			c: telemetry.Control{
+				Enabled: true, State: telemetry.ControlFault, Since: ctlAt(-3 * time.Second),
+				Reason: "modbus: function 0x06 exception 4 (device failure)",
+				Writes: 9, WriteFailures: 3, Streak: 3,
+				LastError: "modbus: function 0x06 exception 4 (device failure)", LastErrorAt: ctlAt(-3 * time.Second),
+			}, want: []string{
+				"fault: modbus: function 0x06 exception 4 (device failure) since 2026-12-13 11:59:57 UTC (3s ago)",
+				"recovered, revision 2, recovered, accepted 2026-12-13 11:00:00 UTC",
+				"—", "—", "—", "—", "—",
+				"9, 3 failed, streak 3",
+				"modbus: function 0x06 exception 4 (device failure) at 2026-12-13 11:59:57 UTC",
+				limits,
+			}},
+		{name: "cannot write", f: caps(ControlStatus{Recovery: "pending"}),
+			c: telemetry.Control{Enabled: true, State: telemetry.ControlOff, Reason: "connection cannot write", Since: ctlAt(-time.Second)},
+			want: []string{
+				"off: connection cannot write since 2026-12-13 11:59:59 UTC (1s ago)", "pending", "—", "—", "—", "—", "—",
+				"0, 0 failed, streak 0", "—", limits,
+			}},
+		{name: "unavailable with rejection", f: caps(ControlStatus{
+			Recovery: "unavailable", LastRejection: `window 1: mode "idle" is not charge or discharge`, LastRejectionAt: ctlAt(-time.Minute),
+		}), c: idle, want: []string{
+			"idle since 2026-12-13 11:58:58 UTC (1m2s ago)",
+			"unavailable: plan not subscribed",
+			"—",
+			`window 1: mode "idle" is not charge or discharge at 2026-12-13 11:59:00 UTC`,
+			"—", "—", "—", "0, 0 failed, streak 0", "—", limits,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fields, queued := controlView(tc.f, tc.c, ctlNow)
+			var got []string
+			for _, f := range fields {
+				got = append(got, f.Value)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("values =\n%q\nwant\n%q", got, tc.want)
+			}
+			if !slices.Equal(queued, tc.wantQueued) {
+				t.Errorf("queued = %+v, want %+v", queued, tc.wantQueued)
+			}
+		})
+	}
+}
+
+func TestControlFieldsLabels(t *testing.T) {
+	fields, _ := controlView(nil, telemetry.Control{}, ctlNow)
+	var got []string
+	for _, f := range fields {
+		got = append(got, f.Label)
+	}
+	want := []string{"State", "Plan", "Active window", "Last rejection", "Last release",
+		"Read-back", "Heartbeat", "Writes", "Last error", "Limits"}
+	if !slices.Equal(got, want) {
+		t.Errorf("labels = %v, want %v", got, want)
+	}
+}
+
+func TestControlFuncCalledOnce(t *testing.T) {
+	calls := 0
+	snap := viewSnapshot(t, 5*time.Second)
+	snap.Control = telemetry.Control{Enabled: true, State: telemetry.ControlIdle}
+	opts := Options{Started: viewNow, Control: func() ControlStatus {
+		calls++
+		return ControlStatus{Recovery: "none"}
+	}}
+	buildStatusView(snap, opts, viewNow)
+	if calls != 1 {
+		t.Errorf("Control called %d times per render, want 1", calls)
+	}
+}
+
+func TestControlSectionEscapesText(t *testing.T) {
+	snap := viewSnapshot(t, 5*time.Second)
+	snap.Control = telemetry.Control{Enabled: true, State: telemetry.ControlIdle, Since: viewNow}
+	opts := Options{Mode: "mock", Started: viewNow, Control: func() ControlStatus {
+		return ControlStatus{Recovery: "none", LastRejection: `window 1: mode "<script>" is not charge or discharge`, LastRejectionAt: viewNow}
+	}}
+	var b bytes.Buffer
+	if err := statusTmpl.Execute(&b, buildStatusView(snap, opts, viewNow)); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(b.String(), "&lt;script&gt;") {
+		t.Error("page lacks the escaped &lt;script&gt;")
+	}
+	if strings.Contains(b.String(), "<script") {
+		t.Error("page contains an unescaped <script")
+	}
+}
+
 func TestTypedLabelsACOutput(t *testing.T) {
 	groups := typedGroups(viewSnapshot(t, 5*time.Second), viewNow)
 	var acOutput, energy *groupView
