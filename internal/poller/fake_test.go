@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/mockdevice"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/stream"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
 )
 
@@ -32,6 +33,21 @@ type readRec struct {
 	conn       int
 }
 
+// opRec is one request the fake answered, read or write, in the order the
+// answers completed: its kind ("read" or "write"), address, count (reads),
+// value (writes), the words a read returned (nil on failure), whether it
+// failed, when it began and the connection (from 1) it arrived on.
+type opRec struct {
+	kind   string
+	addr   uint16
+	count  uint16
+	value  uint16
+	words  []uint16
+	failed bool
+	at     time.Time
+	conn   int
+}
+
 // dialRec is one dial: when it happened, how many connections were open at
 // that moment, and whether it was refused.
 type dialRec struct {
@@ -41,21 +57,28 @@ type dialRec struct {
 }
 
 // fakeDevice is an in-bubble device behind [fakeDevice.dial]: it answers
-// reads from words after latency, follows per-start scripts, refuses dials
-// on request, fails every read after the first perConn of a connection with
-// io.EOF when perConn is positive, and records every dial and read. Every
-// field is guarded by mu.
+// reads from words (or from sim, when set) after latency, follows per-start
+// read scripts and per-address write scripts, refuses dials on request,
+// fails every read after the first perConn of a connection with io.EOF when
+// perConn is positive, calls onRead and onWrite (without mu held) as each
+// read or write begins, and records every dial, read and write. Every field
+// is guarded by mu; sim guards itself.
 type fakeDevice struct {
 	t        *testing.T
 	mu       sync.Mutex
 	words    map[uint16]uint16
+	sim      *mockdevice.Sim
 	latency  time.Duration
 	script   map[uint16][]outcome
+	wscript  map[uint16][]outcome
+	onRead   func(addr, count uint16)
+	onWrite  func(addr, value uint16)
 	stallAll time.Duration
 	perConn  int
 	refuse   int
 	dials    []dialRec
 	reads    []readRec
+	ops      []opRec
 	open     int
 	maxOpen  int
 	conns    int
@@ -68,7 +91,15 @@ func newFake(t *testing.T) *fakeDevice {
 		words:   mockdevice.Synthetic(),
 		latency: 30 * time.Millisecond,
 		script:  make(map[uint16][]outcome),
+		wscript: make(map[uint16][]outcome),
 	}
+}
+
+// withSim makes d answer reads and writes from a simulator over words, on
+// the bubble's clock, and returns d.
+func (d *fakeDevice) withSim(words map[uint16]uint16) *fakeDevice {
+	d.sim = mockdevice.NewSim(words)
+	return d
 }
 
 // excErr is a Modbus exception as the fake reports it.
@@ -133,6 +164,24 @@ func (d *fakeDevice) allReads() []readRec {
 	return append([]readRec(nil), d.reads...)
 }
 
+// allOps returns a copy of every recorded read and write, in order.
+func (d *fakeDevice) allOps() []opRec {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]opRec(nil), d.ops...)
+}
+
+// writesTo returns the recorded writes to addr, in order.
+func (d *fakeDevice) writesTo(addr uint16) []opRec {
+	var out []opRec
+	for _, o := range d.allOps() {
+		if o.kind == "write" && o.addr == addr {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 // allDials returns a copy of every recorded dial.
 func (d *fakeDevice) allDials() []dialRec {
 	d.mu.Lock()
@@ -185,15 +234,74 @@ func (c *fakeConn) ReadHolding(ctx context.Context, addr, count uint16) ([]uint1
 	if d.perConn > 0 && c.reads > d.perConn {
 		o.eof = true
 	}
-	latency := d.latency
+	latency, hook := d.latency, d.onRead
 	d.mu.Unlock()
+	if hook != nil {
+		hook(addr, count)
+	}
 
 	words, err := c.answer(ctx, o, latency, addr, count)
 
 	d.mu.Lock()
 	d.reads = append(d.reads, readRec{start: addr, begin: begin, end: time.Now(), conn: c.id})
+	d.ops = append(d.ops, opRec{kind: "read", addr: addr, count: count, words: words, failed: err != nil, at: begin, conn: c.id})
 	d.mu.Unlock()
 	return words, err
+}
+
+// WriteRegister answers a function 06 write after the latency, following
+// the write script for addr, then applies it to the sim (or to words, where
+// a heartbeat is not stored), and records it.
+func (c *fakeConn) WriteRegister(ctx context.Context, addr, value uint16) error {
+	d := c.d
+	begin := time.Now()
+	d.mu.Lock()
+	var o outcome
+	if q := d.wscript[addr]; len(q) > 0 {
+		o, d.wscript[addr] = q[0], q[1:]
+	}
+	latency, hook := d.latency, d.onWrite
+	d.mu.Unlock()
+	if hook != nil {
+		hook(addr, value)
+	}
+
+	err := c.apply(ctx, o, latency, addr, value)
+
+	d.mu.Lock()
+	d.ops = append(d.ops, opRec{kind: "write", addr: addr, value: value, failed: err != nil, at: begin, conn: c.id})
+	d.mu.Unlock()
+	return err
+}
+
+// apply waits as o says and applies the write, or returns the scripted
+// failure.
+func (c *fakeConn) apply(ctx context.Context, o outcome, latency time.Duration, addr, value uint16) error {
+	if o.stall > 0 {
+		wait(ctx, o.stall)
+		return errTimeout
+	}
+	if !wait(ctx, latency+o.delay) {
+		return errTimeout
+	}
+	switch {
+	case o.eof:
+		return io.EOF
+	case o.exc != 0:
+		return excErr(o.exc)
+	}
+	if c.d.sim != nil {
+		if code := c.d.sim.Write(addr, value); code != 0 {
+			return excErr(code)
+		}
+		return nil
+	}
+	if addr != stream.AddrHeartbeat {
+		c.d.mu.Lock()
+		c.d.words[addr] = value
+		c.d.mu.Unlock()
+	}
+	return nil
 }
 
 // answer waits as o says and returns the words or the scripted failure.
@@ -210,6 +318,13 @@ func (c *fakeConn) answer(ctx context.Context, o outcome, latency time.Duration,
 		return nil, io.EOF
 	case o.exc != 0:
 		return nil, excErr(o.exc)
+	}
+	if c.d.sim != nil {
+		words, code := c.d.sim.Read(addr, count)
+		if code != 0 {
+			return nil, excErr(code)
+		}
+		return words, nil
 	}
 	c.d.mu.Lock()
 	defer c.d.mu.Unlock()
@@ -292,4 +407,152 @@ func row(t *testing.T, s *telemetry.Snapshot, name string) telemetry.Raw {
 	}
 	t.Fatalf("no row %q", name)
 	return telemetry.Raw{}
+}
+
+// planCtl is a Controller whose Want is computed by f from now; set swaps f
+// and signals Changed. It counts the calls to Want.
+type planCtl struct {
+	mu    sync.Mutex
+	f     func(time.Time) Want
+	ch    chan struct{}
+	calls int
+}
+
+// newPlanCtl returns a planCtl computing Want with f.
+func newPlanCtl(f func(time.Time) Want) *planCtl {
+	return &planCtl{f: f, ch: make(chan struct{}, 1)}
+}
+
+// Want returns f(now).
+func (c *planCtl) Want(now time.Time) Want {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	return c.f(now)
+}
+
+// Changed returns the 1-buffered change channel.
+func (c *planCtl) Changed() <-chan struct{} { return c.ch }
+
+// set swaps f and signals Changed without blocking.
+func (c *planCtl) set(f func(time.Time) Want) {
+	c.setQuiet(f)
+	select {
+	case c.ch <- struct{}{}:
+	default:
+	}
+}
+
+// setQuiet swaps f without signalling, to model a wall-clock step.
+func (c *planCtl) setQuiet(f func(time.Time) Want) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.f = f
+}
+
+// wantCalls returns how many times Want has been called.
+func (c *planCtl) wantCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+// noPlan is a Want function that never holds.
+func noPlan(time.Time) Want { return Want{} }
+
+// window returns a Want function holding target for [from, until) as
+// window id.
+func window(id uint64, target int16, from, until time.Time) func(time.Time) Want {
+	return func(now time.Time) Want {
+		switch {
+		case now.Before(from):
+			return Want{Next: from}
+		case now.Before(until):
+			return Want{Hold: true, TargetW: target, Window: id, Until: until, Next: until}
+		}
+		return Want{}
+	}
+}
+
+// windows combines Want functions: the first that holds wins; otherwise the
+// earliest non-zero Next.
+func windows(fs ...func(time.Time) Want) func(time.Time) Want {
+	return func(now time.Time) Want {
+		var out Want
+		for _, f := range fs {
+			w := f(now)
+			if w.Hold {
+				return w
+			}
+			if !w.Next.IsZero() && (out.Next.IsZero() || w.Next.Before(out.Next)) {
+				out.Next = w.Next
+			}
+		}
+		return out
+	}
+}
+
+// isControlRead reports whether o is a read of the control span 45649x2.
+func isControlRead(o opRec) bool {
+	return o.kind == "read" && o.addr == stream.AddrControlPoint && o.count == 2
+}
+
+// controlOps returns the control operations of ops (reads of 45649x2 and
+// every write), grouped by connection in order.
+func controlOps(ops []opRec) map[int][]opRec {
+	out := make(map[int][]opRec)
+	for _, o := range ops {
+		if isControlRead(o) || o.kind == "write" {
+			out[o.conn] = append(out[o.conn], o)
+		}
+	}
+	return out
+}
+
+// assertControlInvariants checks the write rules per connection: every write
+// is to a ControlWritable address; every write to 45649 or 45650 is
+// immediately preceded among control operations by a read of 45649x2 and
+// immediately followed by one, unless it was the connection's last; every
+// heartbeat is immediately preceded by a read of 45649x2 that returned point
+// 1 and the target wantTarget gives at the heartbeat's time, which must be a
+// wanted hold.
+func assertControlInvariants(t *testing.T, ops []opRec, wantTarget func(at time.Time) (int16, bool)) {
+	t.Helper()
+	for conn, cops := range controlOps(ops) {
+		for i, o := range cops {
+			if o.kind != "write" {
+				continue
+			}
+			if !stream.ControlWritable(o.addr) {
+				t.Errorf("conn %d: write to %d, not ControlWritable", conn, o.addr)
+			}
+			if i == 0 || !isControlRead(cops[i-1]) {
+				t.Errorf("conn %d: write %d=%d at %v not preceded by a control read", conn, o.addr, o.value, o.at)
+				continue
+			}
+			prev := cops[i-1]
+			switch o.addr {
+			case stream.AddrControlPoint, stream.AddrBatteryTargetPower:
+				if i+1 < len(cops) && !isControlRead(cops[i+1]) {
+					t.Errorf("conn %d: write %d=%d at %v not followed by a verify read", conn, o.addr, o.value, o.at)
+				}
+			case stream.AddrHeartbeat:
+				target, hold := wantTarget(o.at)
+				if !hold {
+					t.Errorf("conn %d: heartbeat at %v with no hold wanted", conn, o.at)
+				}
+				if len(prev.words) != 2 || prev.words[0] != 1 || int16(prev.words[1]) != target {
+					t.Errorf("conn %d: heartbeat at %v after a read of %v, want [1 %d]", conn, o.at, prev.words, target)
+				}
+			}
+		}
+	}
+}
+
+// wantOf adapts a Want function to assertControlInvariants.
+func wantOf(f func(time.Time) Want) func(time.Time) (int16, bool) {
+	return func(at time.Time) (int16, bool) {
+		w := f(at)
+		return w.TargetW, w.Hold
+	}
 }

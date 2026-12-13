@@ -270,6 +270,144 @@ release fields.
 | `target_not_held` | the device changed the target past the rewrite cap |
 | `shutdown` | the context ended |
 
+## Reconcile
+
+The poller (`internal/poller`) applies the plan to the device from inside its
+poll loop, over its one Modbus connection, so the daemon never holds a second
+connection. It writes only `battery_target_power` (45650), `control_point`
+(45649, 0 or 1) and `heartbeat` (40608, 1), with function 06.
+
+### Seams
+
+The poller imports neither `internal/control` nor `internal/modbus`. It sees
+the plan through `Controller` (`Want(now)` and a 1-buffered `Changed()`
+channel) and the write through `RegisterWriter` (`WriteRegister(ctx, addr,
+value)`), which it asserts on each connection only when control is on.
+`Options.Control` nil means control off; `Options.Heartbeat` (zero means
+`DefaultHeartbeat`, 20 s) is for tests. With control on, a connection that
+does not implement `RegisterWriter` leaves control `off` with reason
+`connection cannot write`, logged at Error once per process; reads continue
+and no control register is read.
+
+### Where reconcile runs
+
+Each session holds a control queue taken before identity, fast and slow, so
+a control operation pre-empts other work at the next block boundary. Each
+operation is one request behind the same pace gate as every read, so
+`POLL_PACE` holds across reads and writes.
+
+A **control cycle** is one read of `45649x2` (control point and battery
+target; it refreshes those two raw rows and counts as a read) followed by the
+decision. Every target or control point write is followed at once by a
+verify read of `45649x2`, and the decision runs again on it; the heartbeat
+is not verified, because 40608 cannot be read. A full take is: read, target
+write, verify, point write, verify, heartbeat. A cycle starts:
+
+- at every session start (connect or reconnect), queued before identity;
+- on a `Changed()` signal, which replaces anything queued with a fresh read;
+- when the control timer fires and finds something owed (below).
+
+When idle with nothing owed no cycle runs and no control request is sent.
+With control off the poller never reads `45649x2` on its own; the slow tier
+still reads `45633x21`.
+
+A control read answered with a Modbus exception fails the two rows, counts
+in `Link.Exceptions`, keeps the connection and tries the cycle again 5 s
+later. Any other failure of a control request, or an undecodable read, goes
+through the existing loss path, which also clears the control queue; a lost
+write leaves the point unknown.
+
+### The decision
+
+`decide` is pure: from the read, `Want(now)` and the poller's memory (which
+survives reconnects) it chooses at most one write, in priority order:
+
+1. **Release**: the read shows the control point ≠ 0 and no hold is wanted,
+   or a release is owed → write the control point 0, nothing else; the
+   target is left as it is.
+2. **Nothing while not holding**: point 0 and no hold wanted → no write.
+3. **Take**: a hold is wanted and the target read differs from the wanted
+   target → write the target; only once a read shows the target register
+   equal to the wanted target, with point ≠ 1, write point 1. So point 1 is
+   never written over a target no read has confirmed.
+4. **Hold, target differs**: point 1 and a different target (a plan change
+   or a touching window) → write the target; no point write.
+5. **Heartbeat**: only when the read shows point 1 and the wanted target,
+   and at least `Heartbeat` (20 s) has passed since the last acknowledged
+   heartbeat or none was sent → write 40608 = 1. The spacing also applies
+   to a resume after a reconnect and to the first heartbeat after a take
+   that follows an earlier hold.
+
+Any read that shows point 0 clears an owed release and an unknown point.
+The memory's last heartbeat and last written target are set only after the
+device acknowledged the write, never by the decision. A failed write is
+counted (`Writes`, `WriteFailures`, `Streak`, `LastError`) and logged
+`control write failed`; after an exception the connection stays and the same
+write is held back for 5 s, while other writes, a release among them, are
+not. The write bounds, the retry schedule and the fault come in a later
+change.
+
+### Start-up and every reconnect
+
+The first cycle of every session reads before any write. At process start a
+release is owed, so any non-zero control point is released (`start_up`)
+before any heartbeat, whatever the registers hold, even when they match what
+the plan wants: registers left by an earlier process or another tool are
+never trusted. A window still open is then taken again through the normal
+take.
+
+On a reconnect within the same process, the first cycle resumes only if the
+read shows control point 1 and the target the plan wants *now*; it then
+heartbeats when the 20 s spacing allows. Otherwise it releases
+(`stale_override`) before any heartbeat, and a still-wanted window is taken
+again through the normal take. Here a **stale override** is registers that
+do not match what the plan wants now, including a non-zero point when the
+plan wants nothing. That release stays owed until a read shows point 0, so
+a release that does not land is sent again rather than repaired. The same
+rule settles a write whose outcome was lost with its connection.
+
+### States
+
+`Snapshot.Control.State`:
+
+| State | Meaning |
+|---|---|
+| `off` | Control disabled, or the connection cannot write. |
+| `idle` | No hold wanted and the last read showed the control point 0 (or nothing is owed). |
+| `holding` | A hold is wanted: taking, holding, repairing or retrying. |
+| `releasing` | A release is owed or under way (point not yet read back as 0), including at start-up before the first read. |
+| `fault` | The current window hit three consecutive failed writes (a later change). |
+
+### The control timer
+
+The decision also gives the next wake: the earliest of the next heartbeat
+due while holding, a held-back write's retry time, `Want.Next`, and 5
+minutes from now. Go timers run on the monotonic clock while windows are
+wall-clock instants, so the 5-minute cap bounds how late a wall-clock step
+can make a boundary. A wake evaluates `Want(now)` and queues a read only if
+the wanted hold, window or target differs from what the last decision acted
+on, or a heartbeat or retry is due; so the 5-minute wakes send nothing while
+idle.
+
+### Queued writes are re-checked
+
+Each queued write carries the `Want.Window` and `Want.TargetW` it was
+decided for. Immediately before sending any write (target, control point or
+heartbeat) the poller evaluates `Want(now)`; if the window or target
+differs, or the window has ended, it drops the whole control queue and
+queues a fresh read, sending nothing. So no take or heartbeat can follow a
+cancel or a window end, even one with no `Changed()` signal (a wall-clock
+step), and a queued release is re-derived from the fresh read.
+
+### Release reasons
+
+Every acknowledged release records its reason and time in
+`Snapshot.Control` (`LastReleaseReason`, `LastReleaseAt`) and logs
+`control release` with the same `reason`. The reasons are the ones listed
+under the plan state document, defined once in `telemetry.ReleaseReasons`.
+A release because no hold is wanted is `window_ended` when the window the
+last decision acted on has ended, and `plan_changed` otherwise.
+
 ## The mock device
 
 The mock device (`internal/mockdevice`) is a behavioural simulator over real

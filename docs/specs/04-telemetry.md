@@ -122,6 +122,7 @@ state. It is immutable once published and safe to read from any goroutine.
 | `IdentityRead` | True once every identity block has read successfully at least once since process start; a reconnect does not reset it. |
 | `DeviceID` | The first 12 lower-case hex characters of `sha256` of the serial number, `""` until the identity block has read or when the serial reads empty; carried over across reconnects. |
 | `Link` | State (`connecting`, `connected` or `backoff`), since when, the next retry (backoff only), and counters since process start: connections (`Link.Reconnects()` is connections − 1, and 0 before any), dial failures, successful reads, exceptions, timeouts, transport errors, slow reads, the slowest read (block, duration, request start time), and the last error with its time. |
+| `Control` | The poller's reconcile status: state, reason, since, read-back, wanted hold and target, heartbeat, write counts, last error, last release; zero when control is off. |
 | `Minutes` | 60 buckets of slow reads and failures by UTC minute past the hour of the request start; see [`03-polling.md`](03-polling.md#minute-buckets). |
 | `Oddities` | The recent oddities, oldest first seen first. |
 
@@ -167,6 +168,22 @@ fields, ten for a list of fault or error codes), from the same source table
 snapshot's `Reading`, returns those raw rows, so a consumer can show a typed
 value's age and stale mark without repeating the mapping. The shape of
 `Reading` itself is unchanged.
+
+### Reconcile status
+
+`Snapshot.Control` is the poller's reconcile status when control is on
+(see [`08-device-control.md`](08-device-control.md#reconcile)), and the zero
+value when it is off. It is not part of the typed core. `State` is one of
+`off`, `idle`, `holding`, `releasing` and `fault` (the `Control*`
+constants); `Reason` explains `off` (`connection cannot write`) and is
+otherwise empty. The read-back (`PointRead`, `TargetRead`, `ReadAt`) is the
+last control read, and `WantHold`, `WantTargetW` and `Until` what the plan
+wanted at the last decision.
+
+`LastReleaseReason` is a `ReleaseReason`, `""` until the first release:
+`window_ended`, `plan_changed`, `start_up`, `stale_override`, `fault`,
+`target_not_held` or `shutdown`. `ReleaseReasons()` returns them in that
+order, a new slice on each call; it is the one definition of the reasons.
 
 ## Oddities
 
