@@ -135,6 +135,16 @@ partial pass, every queue and the identity retry list are cleared, and the
 connection is closed before any redial. Timeouts and the other errors are
 counted separately.
 
+With device control on (a connection that can write), every request, reads
+included, runs under `context.WithoutCancel`, still bounded by
+`DEVICE_TIMEOUT`, so a cancellation cannot surface as a request error and
+case 1 does not arise. The context check moves after the outcome is
+recorded: a response that completes after the context ended is decoded,
+stored and counted like any other, and the poll loop then releases the
+control point before the connection closes (see
+[08 — Device control](08-device-control.md#shutdown)). Control off keeps
+the order above exactly.
+
 ### Backoff
 
 The poller counts dials since the last reset and, before each dial, waits

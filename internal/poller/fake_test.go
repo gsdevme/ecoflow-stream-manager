@@ -23,6 +23,10 @@ type outcome struct {
 	exc   uint8         // non-zero: answer with this Modbus exception
 	stall time.Duration // sleep this long, then fail wrapping os.ErrDeadlineExceeded
 	eof   bool          // fail with io.EOF
+	// refuse fails at once, sending nothing, with an error wrapping
+	// ErrWriteRefused, as the control adapter refuses a write it does not
+	// allow.
+	refuse bool
 }
 
 // readRec is one read the fake answered: its block start, when it began and
@@ -61,37 +65,41 @@ type dialRec struct {
 // read scripts and per-address write scripts, refuses dials on request,
 // fails every read after the first perConn of a connection with io.EOF when
 // perConn is positive, calls onRead and onWrite (without mu held) as each
-// read or write begins, and records every dial, read and write. Every field
-// is guarded by mu; sim guards itself.
+// read or write begins, and records every dial, read and write. With
+// pointSticks false it acknowledges control point writes without applying
+// them. Every field is guarded by mu; sim guards itself.
 type fakeDevice struct {
-	t        *testing.T
-	mu       sync.Mutex
-	words    map[uint16]uint16
-	sim      *mockdevice.Sim
-	latency  time.Duration
-	script   map[uint16][]outcome
-	wscript  map[uint16][]outcome
-	onRead   func(addr, count uint16)
-	onWrite  func(addr, value uint16)
-	stallAll time.Duration
-	perConn  int
-	refuse   int
-	dials    []dialRec
-	reads    []readRec
-	ops      []opRec
-	open     int
-	maxOpen  int
-	conns    int
+	t           *testing.T
+	mu          sync.Mutex
+	words       map[uint16]uint16
+	sim         *mockdevice.Sim
+	latency     time.Duration
+	script      map[uint16][]outcome
+	wscript     map[uint16][]outcome
+	onRead      func(addr, count uint16)
+	onWrite     func(addr, value uint16)
+	stallAll    time.Duration
+	perConn     int
+	pointSticks bool
+	refuse      int
+	dials       []dialRec
+	reads       []readRec
+	ops         []opRec
+	open        int
+	maxOpen     int
+	conns       int
 }
 
-// newFake returns a fake answering mockdevice.Synthetic() words after 30 ms.
+// newFake returns a fake answering mockdevice.Synthetic() words after 30 ms,
+// applying every acknowledged write.
 func newFake(t *testing.T) *fakeDevice {
 	return &fakeDevice{
-		t:       t,
-		words:   mockdevice.Synthetic(),
-		latency: 30 * time.Millisecond,
-		script:  make(map[uint16][]outcome),
-		wscript: make(map[uint16][]outcome),
+		t:           t,
+		words:       mockdevice.Synthetic(),
+		latency:     30 * time.Millisecond,
+		script:      make(map[uint16][]outcome),
+		wscript:     make(map[uint16][]outcome),
+		pointSticks: true,
 	}
 }
 
@@ -275,8 +283,12 @@ func (c *fakeConn) WriteRegister(ctx context.Context, addr, value uint16) error 
 }
 
 // apply waits as o says and applies the write, or returns the scripted
-// failure.
+// failure. A control point write is acknowledged without being applied when
+// pointSticks is false.
 func (c *fakeConn) apply(ctx context.Context, o outcome, latency time.Duration, addr, value uint16) error {
+	if o.refuse {
+		return fmt.Errorf("control: write refused by the control adapter: %w", ErrWriteRefused)
+	}
 	if o.stall > 0 {
 		wait(ctx, o.stall)
 		return errTimeout
@@ -289,6 +301,12 @@ func (c *fakeConn) apply(ctx context.Context, o outcome, latency time.Duration, 
 		return io.EOF
 	case o.exc != 0:
 		return excErr(o.exc)
+	}
+	c.d.mu.Lock()
+	sticks := c.d.pointSticks
+	c.d.mu.Unlock()
+	if addr == stream.AddrControlPoint && !sticks {
+		return nil
 	}
 	if c.d.sim != nil {
 		if code := c.d.sim.Write(addr, value); code != 0 {
@@ -358,8 +376,10 @@ func testOptions(d *fakeDevice) Options {
 }
 
 // start builds a poller from opts (dialling d when opts.Dial is nil) and runs
-// it in a goroutine. stop cancels it, waits for the bubble to settle,
-// asserts Run returned and gives the time it returned.
+// it in a goroutine. stop cancels it, waits for Run to return, letting the
+// bubble clock run for at most stopBound (so a shutdown release can finish),
+// and gives the time it returned. With nothing to release Run returns at
+// the instant of the cancel.
 func start(t *testing.T, d *fakeDevice, opts Options) (p *Poller, stop func() time.Time) {
 	t.Helper()
 	if opts.Dial == nil {
@@ -383,12 +403,15 @@ func start(t *testing.T, d *fakeDevice, opts Options) (p *Poller, stop func() ti
 		synctest.Wait()
 		select {
 		case <-done:
-		default:
-			t.Fatal("Run did not return after cancel")
+		case <-time.After(stopBound):
+			t.Fatalf("Run did not return within %v of the cancel", stopBound)
 		}
 		return returned
 	}
 }
+
+// stopBound is how long stop lets the bubble clock run for Run to return.
+const stopBound = time.Minute
 
 // sleepTo advances the bubble clock to elapsed since t0 and lets every
 // goroutine settle.
@@ -497,28 +520,26 @@ func isControlRead(o opRec) bool {
 	return o.kind == "read" && o.addr == stream.AddrControlPoint && o.count == 2
 }
 
-// controlOps returns the control operations of ops (reads of 45649x2 and
-// every write), grouped by connection in order.
-func controlOps(ops []opRec) map[int][]opRec {
+// byConn returns ops grouped by connection, in order, tier reads included.
+func byConn(ops []opRec) map[int][]opRec {
 	out := make(map[int][]opRec)
 	for _, o := range ops {
-		if isControlRead(o) || o.kind == "write" {
-			out[o.conn] = append(out[o.conn], o)
-		}
+		out[o.conn] = append(out[o.conn], o)
 	}
 	return out
 }
 
-// assertControlInvariants checks the write rules per connection: every write
-// is to a ControlWritable address; every write to 45649 or 45650 is
-// immediately preceded among control operations by a read of 45649x2 and
-// immediately followed by one, unless it was the connection's last; every
-// heartbeat is immediately preceded by a read of 45649x2 that returned point
-// 1 and the target wantTarget gives at the heartbeat's time, which must be a
-// wanted hold.
+// assertControlInvariants checks the write rules per connection over every
+// request on it, tier reads included, so nothing can come between a write
+// and its reads: every write is to a ControlWritable address; every write to
+// 45649 or 45650 is immediately preceded by a read of 45649x2 and
+// immediately followed by one, unless it was the connection's last request;
+// every heartbeat is immediately preceded by a read of 45649x2 that returned
+// point 1 and the target wantTarget gives at the heartbeat's time, which
+// must be a wanted hold.
 func assertControlInvariants(t *testing.T, ops []opRec, wantTarget func(at time.Time) (int16, bool)) {
 	t.Helper()
-	for conn, cops := range controlOps(ops) {
+	for conn, cops := range byConn(ops) {
 		for i, o := range cops {
 			if o.kind != "write" {
 				continue

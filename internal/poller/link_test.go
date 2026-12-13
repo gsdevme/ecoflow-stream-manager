@@ -470,6 +470,7 @@ func TestNewValidates(t *testing.T) {
 		{"zero FastInterval", "FastInterval", func(o *Options) { o.FastInterval = 0 }},
 		{"SlowInterval below FastInterval", "SlowInterval", func(o *Options) { o.SlowInterval = 4 * time.Second }},
 		{"negative Pace", "Pace", func(o *Options) { o.Pace = -time.Millisecond }},
+		{"negative MinChange", "MinChange", func(o *Options) { o.MinChange = -time.Second }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := valid

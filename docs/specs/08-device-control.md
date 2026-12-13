@@ -266,7 +266,7 @@ release fields.
 | `plan_changed` | a new plan or a cancel left no window holding now |
 | `start_up` | the first cycle of the process found a non-zero control point |
 | `stale_override` | the first cycle after a reconnect found registers that do not match what the plan wants now (including "nothing") |
-| `fault` | the third consecutive failed write |
+| `fault` | the third consecutive failed write, or the third drop of the held control point in a window |
 | `target_not_held` | the device changed the target past the rewrite cap |
 | `shutdown` | the context ended |
 
@@ -284,7 +284,8 @@ the plan through `Controller` (`Want(now)` and a 1-buffered `Changed()`
 channel) and the write through `RegisterWriter` (`WriteRegister(ctx, addr,
 value)`), which it asserts on each connection only when control is on.
 `Options.Control` nil means control off; `Options.Heartbeat` (zero means
-`DefaultHeartbeat`, 20 s) is for tests. With control on, a connection that
+`DefaultHeartbeat`, 20 s) and `Options.MinChange` (zero means
+`DefaultMinChange`, 30 s) are for tests, not environment variables. With control on, a connection that
 does not implement `RegisterWriter` leaves control `off` with reason
 `connection cannot write`, logged at Error once per process; reads continue
 and no control register is read.
@@ -323,15 +324,31 @@ write leaves the point unknown.
 survives reconnects) it chooses at most one write, in priority order:
 
 1. **Release**: the read shows the control point ≠ 0 and no hold is wanted,
-   or a release is owed → write the control point 0, nothing else; the
-   target is left as it is.
-2. **Nothing while not holding**: point 0 and no hold wanted → no write.
-3. **Take**: a hold is wanted and the target read differs from the wanted
-   target → write the target; only once a read shows the target register
-   equal to the wanted target, with point ≠ 1, write point 1. So point 1 is
-   never written over a target no read has confirmed.
-4. **Hold, target differs**: point 1 and a different target (a plan change
-   or a touching window) → write the target; no point write.
+   the window is in fault, the window was given up on, or a release is owed
+   → write the control point 0, nothing else; the target is left as it is.
+   Never delayed by a floor. A release keeps the reason it was first
+   decided with across its retries.
+2. **Nothing while not holding**: no hold wanted (or the window in fault or
+   given up on) and point 0 → no write.
+3. **Target not kept**: whatever the control point reads, a target that
+   reads back other than the one the daemon wrote or confirmed for this
+   window (the device changed it, or never kept it) is logged
+   `control target changed by device` at Warn (`want_w`, `got_w`,
+   `rewrites`) and rewritten (target floor), at most 2 times per window;
+   the next time the window is given up: released with `target_not_held`
+   if the point is non-zero, state `idle` with reason `target not held` for
+   the rest of the window, no fault. A target is the daemon's for a window
+   once its write is acknowledged, or once a read shows it equal to the
+   window's target while holding (a target that already matched at the take
+   or carried over from a touching window).
+4. **Take or repair**: a hold is wanted and the target read differs from
+   the wanted target → write the target (target floor); only once a read
+   shows the target register equal to the wanted target, with point ≠ 1,
+   write point 1 (take floor). So point 1 is never written over a target no
+   read has confirmed: if the target write is held back or failed, the take
+   waits.
+   With point 1 and a target the plan changed (a new target, or a touching
+   window), write the target (target floor); no point write.
 5. **Heartbeat**: only when the read shows point 1 and the wanted target,
    and at least `Heartbeat` (20 s) has passed since the last acknowledged
    heartbeat or none was sent → write 40608 = 1. The spacing also applies
@@ -339,13 +356,118 @@ survives reconnects) it chooses at most one write, in priority order:
    that follows an earlier hold.
 
 Any read that shows point 0 clears an owed release and an unknown point.
-The memory's last heartbeat and last written target are set only after the
-device acknowledged the write, never by the decision. A failed write is
-counted (`Writes`, `WriteFailures`, `Streak`, `LastError`) and logged
-`control write failed`; after an exception the connection stays and the same
-write is held back for 5 s, while other writes, a release among them, are
-not. The write bounds, the retry schedule and the fault come in a later
-change.
+The memory's last heartbeat, last target write and last take are set only
+after the device acknowledged the write, and the daemon's target as rule 3
+says, never by the decision.
+
+### Floors
+
+A target write goes out at most once per `MinChange` (30 s) since the last
+acknowledged target write, and a take (control point 0 → 1) at most once
+per `MinChange` since the last acknowledged take; the first take of the
+process has no floor. A release never waits. A write held back by a floor
+sets the control wake for the floor's expiry, and that wake reads first. A
+retry after a failed write waits for its retry time instead of a floor;
+retries are bounded by the fault. The retry is over once a send of it is
+acknowledged: if the verify read then shows a different target (the device
+clamped it, say), sending it again is a rewrite like any other, counted
+against the window's two rewrites and held to the floor, so a write that
+fails once and is then not kept gets at most four sends in the window (the
+failed one, its retry and two rewrites) before the window is given up.
+
+### Failures and the fault
+
+A **failed write** is a Modbus exception on a write, a transport or protocol
+error during a write, or a control point that does not read back as written
+("will not stick"), on the verify read or, as a **drop**, on a later read
+while holding when the daemon did not release it. The point counts as held
+from any read showing 1 while holding with nothing owed, a take's verify
+read and the reads after a reconnect resume alike. One write is at most one
+failure: the verify read after a write that failed adds nothing. Each
+failure is counted (`Writes`, `WriteFailures`, `Streak`, `LastError`) and
+logged `control write failed` (`register`, `streak`, `err`). A verified
+write (the register reads back as written) resets the streak; an
+acknowledged heartbeat, which cannot be read back, resets only a streak made
+of heartbeat failures, never one holding a target or control point failure.
+
+- **After an exception, a point that will not stick, or a write the
+  connection refused before sending it** (an error wrapping
+  `poller.ErrWriteRefused`, as the control adapter's refusal does) the
+  connection stays and the same write (same register, value and window) is
+  retried 5 s later, then 10 s after that; each retry is a wake that reads first.
+  Other writes, a release among them, are not held back. No heartbeat goes
+  out while a write is owed, so a device that refuses writes drops any
+  override by its watchdog.
+- **After a transport or protocol error** the existing loss path runs and
+  the point is unknown; the first read after the reconnect settles it (see
+  Start-up and every reconnect).
+- **A drop** is retaken through the normal take, on the retry schedule; a
+  window allows two retakes, and the third drop in the window enters
+  `fault` whatever the streak.
+- **The third consecutive failure**, or the third drop in a window, enters
+  `fault` for the current window:
+  `control fault` at Error (`streak`, `err`), a release owed with reason
+  `fault`, and a read queued at once so the release goes out. No take while
+  `Want.Window` is unchanged; a new plan with other windows, the next
+  window, the window's end or a cancel clears the fault and its streak
+  (`control fault cleared` at Info); an identical re-send keeps the window
+  IDs and so the fault. A release that fails is retried after 5, 10, 20,
+  then every 30 s until a read shows point 0; those failures count but
+  cannot raise a second fault.
+
+A device that refuses every write, or a point that will not stick, reaches
+`fault` about 15 s after the first failure (5 + 10 s plus the round trips).
+A point that the device applies late and then drops reaches it within two
+takes, and a point that something keeps clearing within three (the take and
+two retakes).
+
+### Requests while control is on
+
+With control on, every request on the session, reads included, runs under
+`context.WithoutCancel` (each still bounded by `DEVICE_TIMEOUT`), because a
+cancelled context would abort the request in flight and leave the client
+unusable, killing the connection the shutdown release needs. The session
+checks the context between requests and while waiting; a response that
+completes after the context ended is recorded like any other. With control
+off, or on a connection that cannot write, requests keep today's
+cancellation.
+
+### Shutdown
+
+When the context ends on a controlling session, the request in flight
+completes; then, unless the last read or write on this connection left the
+control point known to be 0, the session reads `45649x2` and writes point 0
+if it is non-zero, the two requests bounded together by `ShutdownRelease`
+(3 s) on a context the cancellation does not reach, with no pace wait and no
+re-check of `Want`. The release records reason `shutdown` and logs
+`control release`; a failure logs
+`control shutdown release failed; device reverts within about 65 s` at Warn,
+and there is no redial. A session with no connection (backing off or
+dialling), or one whose connection was lost, has nothing to release. The
+poller side takes at most `DEVICE_TIMEOUT` + 3 s.
+
+### Watchdog margin
+
+With control on, `DEVICE_TIMEOUT` (`T`) is at most 10 s, `POLL_PACE` at most
+1 s, and the measured watchdog is 61 to 66 s (the mock uses 60 s). A control
+operation waits for at most one block read in flight, since it pre-empts
+only at a block boundary.
+
+- *Steady hold*: the next heartbeat is due 20 s after the last, then waits
+  for a block in flight (≤ T), the read (≤ T) and the heartbeat (≤ T), with
+  two pace gaps (≤ 2 s): 20 + 10 + 10 + 10 + 2 = **52 s** at the 10 s cap,
+  37 s at the default 5 s, about 21 s with measured response times. Below
+  60 s in every case, which is why `DEVICE_TIMEOUT` is capped at 10 s with
+  control on.
+- *A target change held back by the floor*: no heartbeat goes out while the
+  target read differs from the wanted one. The floor counts from the last
+  target write, which came before the last heartbeat, so the change waits
+  at most 30 s, then needs a block in flight, the target write, its verify
+  read and the heartbeat (4 × T) and three pace gaps: 30 + 40 + 3 = 73 s at
+  the 10 s cap, 53 s at 5 s, about 31 s with measured response times. Past
+  60 s the device drops the override and runs the app schedule until the
+  heartbeat after the verified target revives it with the new target: a gap
+  in continuity, never an unsafe state.
 
 ### Start-up and every reconnect
 
@@ -373,21 +495,55 @@ rule settles a write whose outcome was lost with its connection.
 | State | Meaning |
 |---|---|
 | `off` | Control disabled, or the connection cannot write. |
-| `idle` | No hold wanted and the last read showed the control point 0 (or nothing is owed). |
-| `holding` | A hold is wanted: taking, holding, repairing or retrying. |
-| `releasing` | A release is owed or under way (point not yet read back as 0), including at start-up before the first read. |
-| `fault` | The current window hit three consecutive failed writes (a later change). |
+| `idle` | No hold wanted and the last read showed the control point 0 (or nothing is owed). Includes a window given up on (reason `target not held`). |
+| `holding` | A hold is wanted and the window is not in fault: taking, holding, repairing or retrying. |
+| `releasing` | A release is owed or under way (point not yet read back as 0), including at start-up before the first read and at shutdown. |
+| `fault` | The current window hit three consecutive failed writes, or a third drop of the held control point; the reason is the last failure's error. |
+
+### Transition table
+
+| From | Event | Action | To |
+|---|---|---|---|
+| any | session start | queue a control read before identity | per the read |
+| any | read: point ≠ 0, and no hold, fault, give-up or owed release | write point 0 at once; verify | `releasing` |
+| `releasing` | verify: point 0 | clear the owed release; no heartbeat | `idle` (or `fault` until the window changes) |
+| `releasing` | release write fails | retry 5, 10, 20, 30 s…; count the failure | `releasing` (or `fault` on the third) |
+| `idle` | read: point 0, no hold | nothing | `idle` |
+| `idle` | window starts or plan accepted with a window now (`Changed` or timer) | read; if the target differs, write it (target floor) and verify; once a read shows the target, write point 1 (take floor) and verify | `holding` |
+| `holding` | target write held back or failed during a take | wait; no point write until a read shows the target | `holding` |
+| any | before any queued write: `Want(now)` window or target differs from the one the write was queued for | drop the control queue; queue a read | per the read |
+| any (reconnect) | read: point 1 and target as the current window wants | heartbeat (resume) | `holding` |
+| any (reconnect) | read: anything else with point ≠ 0 | write point 0 before any heartbeat | `releasing` |
+| `holding` | verify or read: point 1, target as wanted, heartbeat due | write heartbeat 40608 = 1; wake in 20 s | `holding` |
+| `holding` | heartbeat timer | read; heartbeat if it matches, else repair | `holding` |
+| `holding` | read: target differs, plan changed it or touching window began | write target (target floor); verify; heartbeat | `holding` |
+| `holding` | read (any point): target differs from the one the daemon wrote or confirmed for the window | Warn; rewrite (floor), at most 2 per window | `holding` |
+| `holding` | third time in a window | Warn; write point 0 if non-zero | `releasing` → `idle` for the rest of the window |
+| `holding` | read: point ≠ 1 though held and not released (a drop) | count a failure; write point 1 when its retry is due | `holding` (or `fault` on the third failure or the third drop in the window) |
+| `holding` | window ends, next window touching | write target (floor) | `holding` |
+| `holding` | window ends, no window now | read; write point 0 | `releasing` |
+| `holding` | plan cancelled (`{"windows":[]}`) | read; write point 0 | `releasing` |
+| any | write exception | count; retry after 5 s, then 10 s; no heartbeat while owed | unchanged (or `fault` on the third) |
+| any | third consecutive failed write, or third drop in the window | Error; release owed; no take this window | `fault` |
+| `fault` | `Want.Window` changes (new plan, next window, window end, cancel) | clear fault and streak | per the next read |
+| any | transport or protocol error | existing loss path; the point is unknown | per the read after reconnect: resume on a match, else release before any heartbeat |
+| any | context ends | finish the request in flight; read; write point 0 if non-zero, within 3 s | exit |
 
 ### The control timer
 
 The decision also gives the next wake: the earliest of the next heartbeat
-due while holding, a held-back write's retry time, `Want.Next`, and 5
-minutes from now. Go timers run on the monotonic clock while windows are
-wall-clock instants, so the 5-minute cap bounds how late a wall-clock step
-can make a boundary. A wake evaluates `Want(now)` and queues a read only if
+due while holding, a failed write's retry time, a floor's expiry that holds
+back a write, `Want.Next`, and 5 minutes from now. Go timers run on the
+monotonic clock while windows are wall-clock instants, so the 5-minute cap
+bounds how late a wall-clock step can make a boundary. A wake evaluates `Want(now)` and queues a read only if
 the wanted hold, window or target differs from what the last decision acted
-on, or a heartbeat or retry is due; so the 5-minute wakes send nothing while
-idle.
+on, or a heartbeat, retry or held-back write is due; so the 5-minute wakes
+send nothing while idle. A write that leaves nothing queued (a heartbeat,
+or a failed write awaiting its retry) may outlast the wake the timer was
+armed for, such as the window's end, so afterwards the poller evaluates
+`Want(now)` afresh: if the wanted hold, window or target has moved it reads
+at once, else it sets the next wake from that fresh `Want`. A slow response
+therefore never delays a release or a touching window's target.
 
 ### Queued writes are re-checked
 
@@ -397,7 +553,8 @@ heartbeat) the poller evaluates `Want(now)`; if the window or target
 differs, or the window has ended, it drops the whole control queue and
 queues a fresh read, sending nothing. So no take or heartbeat can follow a
 cancel or a window end, even one with no `Changed()` signal (a wall-clock
-step), and a queued release is re-derived from the fresh read.
+step), and a queued release is re-derived from the fresh read. The shutdown
+release is exempt.
 
 ### Release reasons
 
@@ -406,7 +563,10 @@ Every acknowledged release records its reason and time in
 `control release` with the same `reason`. The reasons are the ones listed
 under the plan state document, defined once in `telemetry.ReleaseReasons`.
 A release because no hold is wanted is `window_ended` when the window the
-last decision acted on has ended, and `plan_changed` otherwise.
+last decision acted on has ended, and `plan_changed` otherwise. A release
+keeps the reason it was first decided with across its retries, and a
+release already owed (`start_up`, `fault`) keeps its reason after a
+reconnect rather than becoming `stale_override`.
 
 ## The mock device
 

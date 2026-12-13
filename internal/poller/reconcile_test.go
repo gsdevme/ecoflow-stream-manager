@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -315,6 +316,96 @@ func TestControlTouchingWindowsHandOver(t *testing.T) {
 	})
 }
 
+// slowHeartbeatAcross scripts the heartbeat decided after the last control
+// read before until to be answered 200 ms after until, as a slow device
+// would, failing it with exception 4 when fail is set. It returns a function
+// reporting whether that heartbeat was scripted.
+func slowHeartbeatAcross(d *fakeDevice, until time.Time, heartbeat time.Duration, fail bool) func() bool {
+	var mu sync.Mutex
+	scripted := false
+	d.onRead = func(addr, count uint16) {
+		now := time.Now()
+		if addr != stream.AddrControlPoint || count != 2 || !now.Before(until) || now.Add(heartbeat).Before(until) {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if scripted {
+			return
+		}
+		scripted = true
+		o := outcome{delay: until.Sub(now) + 200*time.Millisecond}
+		if fail {
+			o.exc = 4
+		}
+		d.set(func(d *fakeDevice) { d.wscript[stream.AddrHeartbeat] = []outcome{o} })
+	}
+	return func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return scripted
+	}
+}
+
+func TestControlHeartbeatInFlightAtWindowEnd(t *testing.T) {
+	cases := []struct {
+		name     string
+		touching bool
+		fail     bool
+		want     string
+	}{
+		{"acknowledged then release", false, false, "point 0"},
+		{"acknowledged then next window", true, false, "target 400"},
+		{"failed then release", false, true, "point 0"},
+		{"failed then next window", true, true, "target 400"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newFake(t).withSim(mockdevice.Synthetic())
+				t0 := time.Now()
+				edge := t0.Add(3 * time.Minute)
+				f := window(0x101, 200, t0.Add(10*time.Second), edge)
+				if tc.touching {
+					f = windows(f, window(0x102, 400, edge, t0.Add(6*time.Minute)))
+				}
+				scripted := slowHeartbeatAcross(d, edge, DefaultHeartbeat, tc.fail)
+				opts, _ := ctlOptions(d, newPlanCtl(f))
+				_, stop := start(t, d, opts)
+				sleepTo(t0, 4*time.Minute)
+				stop()
+
+				if !scripted() {
+					t.Fatal("no control read in the last heartbeat interval before the window's end")
+				}
+				log := controlLog(d.allOps())
+				beat := "heartbeat"
+				if tc.fail {
+					beat = "heartbeat failed"
+				}
+				var slow []ctlRec
+				for _, r := range log {
+					if r.desc == beat && r.at.Before(edge) && !r.at.Add(DefaultHeartbeat).Before(edge) {
+						slow = append(slow, r)
+					}
+				}
+				if len(slow) != 1 {
+					t.Fatalf("%d %q in the last interval before the window's end, want 1: %v", len(slow), beat, descs(log))
+				}
+				rest := after(log, slow[0].at)
+				i := firstIndex(rest, tc.want)
+				if i < 1 || rest[i-1].desc != "read" {
+					t.Fatalf("after the slow %s: %v, want a read then %q", beat, descs(rest), tc.want)
+				}
+				if at := rest[i].at; at.Before(edge) || at.After(edge.Add(time.Second)) {
+					t.Errorf("%q at the window's end + %v, want within a second of it", tc.want, at.Sub(edge))
+				}
+				assertControlInvariants(t, d.allOps(), wantOf(f))
+			})
+		})
+	}
+}
+
 func TestControlCancelDropsQueuedWrites(t *testing.T) {
 	t.Run("target write in flight", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
@@ -435,10 +526,11 @@ func TestControlReconnectResumesOrReleases(t *testing.T) {
 			sleepTo(t0, time.Minute)
 			d.set(func(d *fakeDevice) { d.script[fastStarts[0]] = []outcome{{eof: true}} })
 			sleepTo(t0, 2*time.Minute)
+			end := time.Now()
 			stop()
 
 			var second []opRec
-			for _, o := range d.allOps() {
+			for _, o := range before(d.allOps(), end) {
 				if o.conn == 2 {
 					second = append(second, o)
 				}
@@ -466,10 +558,12 @@ func TestControlReconnectResumesOrReleases(t *testing.T) {
 			sleepTo(t0, time.Minute)
 			dropWhileTargetChanges(t, d, -150)
 			sleepTo(t0, 2*time.Minute)
+			rels := buf.lines("control release")
+			end := time.Now()
 			stop()
 
 			var log []ctlRec
-			for _, r := range controlLog(d.allOps()) {
+			for _, r := range controlLog(before(d.allOps(), end)) {
 				if r.conn == 2 {
 					log = append(log, r)
 				}
@@ -482,7 +576,6 @@ func TestControlReconnectResumesOrReleases(t *testing.T) {
 			if i := slices.Index(got, "heartbeat"); i < len(want) {
 				t.Errorf("second connection's first heartbeat at %d in %v, want it only after the take", i, got)
 			}
-			rels := buf.lines("control release")
 			if len(rels) != 1 || !strings.Contains(rels[0], "reason=stale_override") {
 				t.Errorf("control release lines = %q", rels)
 			}
@@ -706,10 +799,10 @@ func TestControlReleaseReasonsRecorded(t *testing.T) {
 				p, stop := start(t, d, opts)
 				tt.run(t, d, ctl, t0)
 				sleepTo(t0, 3*time.Minute)
-				stop()
-
 				c := p.Snapshot().Control
 				rels := buf.lines("control release")
+				stop()
+
 				if tt.want == "" {
 					if c.LastReleaseReason != "" || !c.LastReleaseAt.IsZero() || len(rels) != 0 {
 						t.Errorf("last release %q at %v, lines %q; want none", c.LastReleaseReason, c.LastReleaseAt, rels)

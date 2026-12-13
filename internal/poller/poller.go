@@ -14,9 +14,11 @@
 // the device over the same one connection: it reconciles the control
 // registers inside its poll loop, reading the control point and battery
 // target before any write, and publishes the reconcile status in each
-// snapshot. It sees the plan only through [Controller] and the write only
-// through [RegisterWriter], asserted on each connection, so it still imports
-// neither the control package nor the Modbus client.
+// snapshot. It bounds its writes (floors, retries and a fault) and releases
+// the control point when its context ends. It sees the plan only through
+// [Controller] and the write only through [RegisterWriter], asserted on each
+// connection, so it still imports neither the control package nor the
+// Modbus client.
 package poller
 
 import (
@@ -64,6 +66,9 @@ type Options struct {
 	// Heartbeat is the heartbeat interval while holding; zero means
 	// [DefaultHeartbeat]. It must not be negative.
 	Heartbeat time.Duration
+	// MinChange is the floor between two target writes and between two
+	// takes; zero means [DefaultMinChange]. It must not be negative.
+	MinChange time.Duration
 }
 
 // tierCount is the number of tiers the poller schedules.
@@ -157,6 +162,8 @@ func New(opts Options) (*Poller, error) {
 		return nil, fmt.Errorf("poller: Pace %v is negative", opts.Pace)
 	case opts.Heartbeat < 0:
 		return nil, fmt.Errorf("poller: Heartbeat %v is negative", opts.Heartbeat)
+	case opts.MinChange < 0:
+		return nil, fmt.Errorf("poller: MinChange %v is negative", opts.MinChange)
 	}
 	plan, err := stream.PollPlan()
 	if err != nil {
@@ -181,6 +188,7 @@ func New(opts Options) (*Poller, error) {
 			releaseOwed: true,
 			owedReason:  telemetry.ReleaseStartUp,
 			heartbeat:   cmp.Or(opts.Heartbeat, DefaultHeartbeat),
+			minChange:   cmp.Or(opts.MinChange, DefaultMinChange),
 		},
 	}
 	if p.ctl != nil {
@@ -209,8 +217,10 @@ func New(opts Options) (*Poller, error) {
 	return p, nil
 }
 
-// Run polls until ctx ends, then returns after closing the connection. Call
-// it once. The hourly log summary counts from the moment Run starts.
+// Run polls until ctx ends, then returns after closing the connection; with
+// control on it first releases the control point, within [ShutdownRelease]
+// of the request in flight completing. Call it once. The hourly log summary
+// counts from the moment Run starts.
 func (p *Poller) Run(ctx context.Context) {
 	hour := time.NewTicker(time.Hour)
 	defer hour.Stop()
