@@ -17,6 +17,9 @@ func TestRunHelpListsRootCommand(t *testing.T) {
 	if !strings.Contains(out.String(), "ecoflow-stream-manager") {
 		t.Errorf("help missing binary name:\n%s", out.String())
 	}
+	if !strings.Contains(out.String(), "mock-device") {
+		t.Errorf("help does not list mock-device:\n%s", out.String())
+	}
 }
 
 func TestRunUnknownCommandErrors(t *testing.T) {

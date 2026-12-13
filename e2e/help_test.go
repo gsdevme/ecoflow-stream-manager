@@ -42,3 +42,14 @@ func TestHelpListsServe(t *testing.T) {
 		t.Errorf("help does not list serve:\n%s", out.String())
 	}
 }
+
+func TestHelpListsMockDevice(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := cmd.Run(t.Context(), []string{"--help"}, func(string) string { return "" }, &out, &errOut)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(out.String(), "mock-device") {
+		t.Errorf("help does not list mock-device:\n%s", out.String())
+	}
+}
