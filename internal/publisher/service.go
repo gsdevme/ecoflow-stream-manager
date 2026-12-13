@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/homeassistant"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/telemetry"
 )
 
 // Modes a [Service] reports in [Status].
@@ -39,6 +40,10 @@ type Options struct {
 	// Connected reports the broker connection; nil means always connected
 	// (mock mode).
 	Connected func() bool
+	// Plan returns the plan state document at now, with ok false until the
+	// plan's recovery has closed; nil means control off, and no plan
+	// document is published.
+	Plan func(now time.Time) (payload []byte, ok bool)
 }
 
 // Status is a point-in-time view of a [Service] for the status page.
@@ -55,8 +60,10 @@ type Status struct {
 	LastErrorAt time.Time
 }
 
-// Service publishes one device's discovery configs, availability and state
-// document through a [Publisher], retained.
+// Service publishes one device's discovery configs, availability, state
+// document and, with control on, plan document through a [Publisher],
+// retained; with control off its republish pass removes the control
+// entities and the retained plan instead.
 //
 // Every publishing method ([Service.Republish], [Service.Tick],
 // [Service.Offline]) first takes sem, a one-slot channel semaphore, with a
@@ -77,6 +84,9 @@ type Service struct {
 	log       *slog.Logger
 	mode      string
 	connected func() bool
+	plan      func(time.Time) ([]byte, bool)
+	// buildState is cfg.BuildState, replaced in tests.
+	buildState func(*telemetry.Snapshot, time.Time) (homeassistant.Message, error)
 
 	sem chan struct{}
 	// Guarded by sem.
@@ -86,6 +96,7 @@ type Service struct {
 	deviceKnown    bool
 	deviceOnline   bool
 	state          []byte
+	planDoc        []byte
 	failing        int
 	idChangeLogged bool
 
@@ -107,15 +118,21 @@ func NewService(opts Options) *Service {
 		log:        log,
 		mode:       opts.Mode,
 		connected:  opts.Connected,
+		plan:       opts.Plan,
+		buildState: opts.Config.BuildState,
 		sem:        make(chan struct{}, 1),
 		bridgeOwed: true,
 	}
 }
 
 // Republish publishes everything for the current snapshot, in order: every
-// discovery config, bridge online, device availability, then the state
-// document, each regardless of what was published before. It is the
-// connection-up hook, since the broker may have lost what it retained.
+// discovery config, then, with control off ([homeassistant.Config.Control]
+// false), the control removal ([homeassistant.Config.BuildControlRemoval]),
+// bridge online, device availability, the state document, then the plan
+// document when [Options.Plan] reports it available, each regardless of what
+// was published before. It is the connection-up hook, since the broker may
+// have lost what it retained. Only Republish sends the removal; no tick
+// repeats it.
 //
 // It checks ctx before every message and returns as soon as ctx has ended,
 // so a pass cancelled by shutdown never publishes online after offline. A
@@ -135,9 +152,11 @@ func (s *Service) Republish(ctx context.Context) {
 // never fully published or the snapshot's firmware differs from the one it
 // was published with; bridge online when the last attempt failed or none
 // was made; device availability at now when unknown or changed; the state
-// document at now when its bytes differ. A failed publish is retried on the
-// next tick. While [Options.Connected] reports false it does nothing and
-// counts nothing; the next connection-up pass catches up.
+// document at now when its bytes differ; the plan document when available
+// and its bytes differ. It never sends the control removal. A failed
+// publish is retried on the next tick. While [Options.Connected] reports
+// false it does nothing and counts nothing; the next connection-up pass
+// catches up.
 func (s *Service) Tick(ctx context.Context, now time.Time) {
 	if !s.isConnected() || s.acquire(ctx) != nil {
 		return
@@ -243,11 +262,13 @@ func (s *Service) isConnected() bool {
 	return s.connected == nil || s.connected()
 }
 
-// pass publishes the current snapshot at now in discovery, bridge, device,
-// state order: everything when force is set, otherwise only what changed.
+// pass publishes the current snapshot at now in discovery, removal, bridge,
+// device, state, plan order: everything when force is set, otherwise only
+// what changed; the removal goes only with force and control off.
 // A failed publish forgets what it replaces, since the broker may no longer
-// hold it, so the next tick publishes it again. It stops as soon as ctx has
-// ended. The caller holds the semaphore.
+// hold it, so the next tick publishes it again. A state document that cannot
+// be built skips only the state step; the plan document still follows. It
+// stops as soon as ctx has ended. The caller holds the semaphore.
 func (s *Service) pass(ctx context.Context, now time.Time, force bool) {
 	snap := s.src.Snapshot()
 	if snap == nil {
@@ -260,6 +281,9 @@ func (s *Service) pass(ctx context.Context, now time.Time, force bool) {
 
 	if fw := homeassistant.Firmware(snap); force || !s.discovered || fw != s.firmware {
 		s.publishDiscovery(ctx, fw)
+	}
+	if force && !s.cfg.Control {
+		s.publishControlRemoval(ctx)
 	}
 	if ctx.Err() != nil {
 		return
@@ -277,7 +301,16 @@ func (s *Service) pass(ctx context.Context, now time.Time, force bool) {
 	if ctx.Err() != nil {
 		return
 	}
-	state, err := s.cfg.BuildState(snap, now)
+	s.publishState(ctx, snap, now, force)
+	s.publishPlan(ctx, now, force)
+}
+
+// publishState publishes the state document for snap at now when force is
+// set or its bytes differ from the last published. A build failure is
+// logged and skips the step; a publish failure forgets the last published,
+// so the next tick retries. The caller holds the semaphore.
+func (s *Service) publishState(ctx context.Context, snap *telemetry.Snapshot, now time.Time, force bool) {
+	state, err := s.buildState(snap, now)
 	if err != nil {
 		s.log.ErrorContext(ctx, "mqtt build failed", "err", err)
 		return
@@ -287,6 +320,36 @@ func (s *Service) pass(ctx context.Context, now time.Time, force bool) {
 		if s.publish(ctx, state) == nil {
 			s.state = state.Payload
 		}
+	}
+}
+
+// publishPlan publishes the plan document at now on the plan topic when
+// [Options.Plan] reports it available and force is set or its bytes differ
+// from the last published. A failure forgets the last published, so the
+// next tick retries. The caller holds the semaphore.
+func (s *Service) publishPlan(ctx context.Context, now time.Time, force bool) {
+	if s.plan == nil || ctx.Err() != nil {
+		return
+	}
+	doc, ok := s.plan(now)
+	if !ok || !force && bytes.Equal(doc, s.planDoc) {
+		return
+	}
+	s.planDoc = nil
+	if s.publish(ctx, homeassistant.Message{Topic: s.cfg.PlanTopic(), Payload: doc}) == nil {
+		s.planDoc = doc
+	}
+}
+
+// publishControlRemoval publishes the empty retained payloads that remove
+// the control entities and the retained plan document, checking ctx before
+// each. Failures are counted and logged like any publish and not retried.
+func (s *Service) publishControlRemoval(ctx context.Context) {
+	for _, m := range s.cfg.BuildControlRemoval() {
+		if ctx.Err() != nil {
+			return
+		}
+		_ = s.publish(ctx, m)
 	}
 }
 

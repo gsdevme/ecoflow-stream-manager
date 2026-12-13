@@ -49,6 +49,13 @@ const (
 	defaultHAObjectIDPrefix  = "ecoflow_stream"
 	maxMQTTClientIDLen       = 23
 
+	defaultControlMaxChargeW    = 1000
+	defaultControlMaxDischargeW = 800
+	minControlPowerW            = 50
+	maxControlPowerW            = 2500
+	controlPowerStepW           = 50
+	maxControlDeviceTimeout     = 10 * time.Second
+
 	minPollFastInterval = 2 * time.Second
 	maxPollFastInterval = time.Minute
 	maxPollSlowInterval = time.Hour
@@ -65,6 +72,11 @@ const (
 // reads the broker fields (MQTT_BROKER_URL, MQTT_USERNAME, MQTT_PASSWORD and
 // MQTT_CLIENT_ID) only in ModeLive, so in ModeMock they hold their defaults
 // and MQTTBrokerURL is empty; it reads the three prefixes in every mode.
+//
+// The CONTROL_* fields are serve-only too, read by [LoadServe] in every mode
+// so mock mode and tests can turn control on; [Load] leaves their defaults
+// (control off, caps 1000 W and 800 W). ControlEnabledVar is the variable as
+// set; [Config.ControlEnabled] says whether control actually runs.
 type Config struct {
 	Mode          Mode
 	DeviceHost    string
@@ -86,12 +98,16 @@ type Config struct {
 	MQTTTopicPrefix   string
 	HADiscoveryPrefix string
 	HAObjectIDPrefix  string
+
+	ControlEnabledVar    bool
+	ControlMaxChargeW    int
+	ControlMaxDischargeW int
 }
 
 // Load reads the configuration every command uses through getenv, applying a
 // default for every unset or empty variable. It neither reads nor validates
 // the serve-only variables (POLL_FAST_INTERVAL, POLL_SLOW_INTERVAL,
-// POLL_PACE, HTTP_ADDR and the MQTT_* and HA_* variables), whose fields keep
+// POLL_PACE, HTTP_ADDR and the MQTT_*, HA_* and CONTROL_* variables), whose fields keep
 // their defaults, so a command that does not use them is not refused over
 // them. It reports every problem at once, joined with errors.Join, and
 // returns a nil Config if there is any.
@@ -104,14 +120,17 @@ func Load(getenv func(string) string) (*Config, error) {
 }
 
 // LoadServe reads what [Load] reads and also the serve-only variables: the
-// polling and HTTP variables and the MQTT prefixes in every mode, the MQTT
-// broker variables in ModeLive only. It reports every problem, of either
-// set, at once, joined with errors.Join, and returns a nil Config if there is
-// any.
+// polling and HTTP variables, the MQTT prefixes and the CONTROL_* variables
+// in every mode, the MQTT broker variables in ModeLive only. With
+// CONTROL_ENABLED=true it also refuses live mode without MQTT_BROKER_URL and
+// a DEVICE_TIMEOUT above 10s. It reports every problem, of either set, at
+// once, joined with errors.Join, and returns a nil Config if there is any.
 func LoadServe(getenv func(string) string) (*Config, error) {
 	cfg, errs := load(getenv)
 	errs = append(errs, cfg.loadPolling(getenv)...)
 	errs = append(errs, cfg.loadMQTT(getenv)...)
+	errs = append(errs, cfg.loadControl(getenv)...)
+	errs = append(errs, cfg.checkControl(getenv)...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -138,6 +157,9 @@ func load(getenv func(string) string) (*Config, []error) {
 		MQTTTopicPrefix:   defaultMQTTTopicPrefix,
 		HADiscoveryPrefix: defaultHADiscoveryPrefix,
 		HAObjectIDPrefix:  defaultHAObjectIDPrefix,
+
+		ControlMaxChargeW:    defaultControlMaxChargeW,
+		ControlMaxDischargeW: defaultControlMaxDischargeW,
 	}
 	var errs []error
 
@@ -294,6 +316,69 @@ func (c *Config) loadMQTT(getenv func(string) string) []error {
 	return errs
 }
 
+// loadControl reads the CONTROL_* variables into c and returns one error per
+// invalid variable: CONTROL_ENABLED is empty, false or true, and each power
+// cap is whole watts from 50 to 2500 in steps of 50.
+func (c *Config) loadControl(getenv func(string) string) []error {
+	var errs []error
+
+	switch v := getenv("CONTROL_ENABLED"); v {
+	case "", "false":
+	case "true":
+		c.ControlEnabledVar = true
+	default:
+		errs = append(errs, fmt.Errorf("CONTROL_ENABLED %q: want true or false", v))
+	}
+	for _, v := range []struct {
+		key string
+		dst *int
+	}{
+		{"CONTROL_MAX_CHARGE_POWER", &c.ControlMaxChargeW},
+		{"CONTROL_MAX_DISCHARGE_POWER", &c.ControlMaxDischargeW},
+	} {
+		raw := getenv(v.key)
+		if raw == "" {
+			continue
+		}
+		if w, ok := parsePowerCap(raw); ok {
+			*v.dst = w
+		} else {
+			errs = append(errs, fmt.Errorf("%s %q: want whole watts from 50 to 2500 in steps of 50", v.key, raw))
+		}
+	}
+	return errs
+}
+
+// checkControl returns the cross-checks of CONTROL_ENABLED=true against the
+// rest of c: live mode needs MQTT_BROKER_URL set, since a plan arrives only
+// over MQTT, and DEVICE_TIMEOUT must be at most 10s, since it bounds both the
+// shutdown release and the heartbeat margin. It reads the variable from
+// getenv rather than c, so a URL that is set but invalid is reported once, by
+// loadMQTT, not again here as missing.
+func (c *Config) checkControl(getenv func(string) string) []error {
+	if !c.ControlEnabledVar {
+		return nil
+	}
+	var errs []error
+	if c.Mode == ModeLive && getenv("MQTT_BROKER_URL") == "" {
+		errs = append(errs, errors.New("CONTROL_ENABLED: needs MQTT_BROKER_URL in live mode"))
+	}
+	if c.DeviceTimeout > maxControlDeviceTimeout {
+		errs = append(errs, errors.New("DEVICE_TIMEOUT: at most 10s when CONTROL_ENABLED=true"))
+	}
+	return errs
+}
+
+// parsePowerCap parses s as a power cap: a decimal integer of watts from 50
+// to 2500 that is a multiple of 50.
+func parsePowerCap(s string) (int, bool) {
+	w, err := strconv.Atoi(s)
+	if err != nil || w < minControlPowerW || w > maxControlPowerW || w%controlPowerStepW != 0 {
+		return 0, false
+	}
+	return w, true
+}
+
 // brokerSchemes are the MQTT_BROKER_URL schemes autopaho dials.
 var brokerSchemes = []string{"mqtt", "tcp", "mqtts", "ssl", "tls", "ws", "wss"}
 
@@ -436,6 +521,12 @@ func (c *Config) MQTTEnabled() bool {
 	return c.Mode == ModeLive && c.MQTTBrokerURL != ""
 }
 
+// ControlEnabled reports whether serve runs device control: CONTROL_ENABLED
+// is true and either the mode is mock or MQTT is enabled.
+func (c *Config) ControlEnabled() bool {
+	return c.ControlEnabledVar && (c.Mode == ModeMock || c.MQTTEnabled())
+}
+
 // DeviceAddr returns the device's host:port dial address, bracketing an IPv6
 // host.
 func (c *Config) DeviceAddr() string {
@@ -470,6 +561,9 @@ func (c Config) LogValue() slog.Value {
 		slog.String("mqtt_topic_prefix", c.MQTTTopicPrefix),
 		slog.String("ha_discovery_prefix", c.HADiscoveryPrefix),
 		slog.String("ha_object_id_prefix", c.HAObjectIDPrefix),
+		slog.Bool("control_enabled", c.ControlEnabledVar),
+		slog.Int("control_max_charge_power", c.ControlMaxChargeW),
+		slog.Int("control_max_discharge_power", c.ControlMaxDischargeW),
 	)
 }
 

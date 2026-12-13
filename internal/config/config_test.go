@@ -53,6 +53,9 @@ func TestLoadDefaults(t *testing.T) {
 		MQTTTopicPrefix:   "ecoflow-stream",
 		HADiscoveryPrefix: "homeassistant",
 		HAObjectIDPrefix:  "ecoflow_stream",
+
+		ControlMaxChargeW:    1000,
+		ControlMaxDischargeW: 800,
 	}
 	if *cfg != want {
 		t.Errorf("Load(empty) = %+v, want %+v", *cfg, want)
@@ -90,6 +93,9 @@ func TestLoadParsesLiveValues(t *testing.T) {
 		MQTTTopicPrefix:   "ecoflow-stream",
 		HADiscoveryPrefix: "homeassistant",
 		HAObjectIDPrefix:  "ecoflow_stream",
+
+		ControlMaxChargeW:    1000,
+		ControlMaxDischargeW: 800,
 	}
 	if *cfg != want {
 		t.Errorf("Load = %+v, want %+v", *cfg, want)
@@ -534,5 +540,175 @@ func TestLogValueRedactsHandBuiltBrokerURL(t *testing.T) {
 				t.Errorf("log output does not reduce %q to REDACTED:\n%s", url, out)
 			}
 		})
+	}
+}
+
+func TestLoadServeControlDefaults(t *testing.T) {
+	for name, vars := range map[string]map[string]string{
+		"mock": nil,
+		"live": liveMQTT(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.LoadServe(env(vars))
+			if err != nil {
+				t.Fatalf("LoadServe: %v", err)
+			}
+			if cfg.ControlEnabledVar || cfg.ControlMaxChargeW != 1000 || cfg.ControlMaxDischargeW != 800 {
+				t.Errorf("control = %v, %d, %d; want false, 1000, 800",
+					cfg.ControlEnabledVar, cfg.ControlMaxChargeW, cfg.ControlMaxDischargeW)
+			}
+		})
+	}
+}
+
+// controlInvalid is each invalid control value with the exact error it gives.
+var controlInvalid = []struct{ key, val, want string }{
+	{"CONTROL_ENABLED", "yes", `CONTROL_ENABLED "yes": want true or false`},
+	{"CONTROL_ENABLED", "TRUE", `CONTROL_ENABLED "TRUE": want true or false`},
+	{"CONTROL_MAX_CHARGE_POWER", "1020", `CONTROL_MAX_CHARGE_POWER "1020": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_CHARGE_POWER", "0", `CONTROL_MAX_CHARGE_POWER "0": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_CHARGE_POWER", "2550", `CONTROL_MAX_CHARGE_POWER "2550": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_CHARGE_POWER", "abc", `CONTROL_MAX_CHARGE_POWER "abc": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_DISCHARGE_POWER", "1020", `CONTROL_MAX_DISCHARGE_POWER "1020": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_DISCHARGE_POWER", "0", `CONTROL_MAX_DISCHARGE_POWER "0": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_DISCHARGE_POWER", "2550", `CONTROL_MAX_DISCHARGE_POWER "2550": want whole watts from 50 to 2500 in steps of 50`},
+	{"CONTROL_MAX_DISCHARGE_POWER", "abc", `CONTROL_MAX_DISCHARGE_POWER "abc": want whole watts from 50 to 2500 in steps of 50`},
+}
+
+func TestLoadServeControlInvalid(t *testing.T) {
+	for _, tc := range controlInvalid {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			cfg, err := config.LoadServe(env(map[string]string{tc.key: tc.val}))
+			if cfg != nil {
+				t.Errorf("LoadServe returned config %v, want nil", cfg)
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("LoadServe error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadServeControlValid(t *testing.T) {
+	cfg, err := config.LoadServe(env(map[string]string{
+		"CONTROL_ENABLED":             "true",
+		"CONTROL_MAX_CHARGE_POWER":    "2500",
+		"CONTROL_MAX_DISCHARGE_POWER": "50",
+	}))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	if !cfg.ControlEnabledVar || cfg.ControlMaxChargeW != 2500 || cfg.ControlMaxDischargeW != 50 {
+		t.Errorf("control = %v, %d, %d; want true, 2500, 50",
+			cfg.ControlEnabledVar, cfg.ControlMaxChargeW, cfg.ControlMaxDischargeW)
+	}
+	cfg, err = config.LoadServe(env(map[string]string{"CONTROL_ENABLED": "false"}))
+	if err != nil || cfg.ControlEnabledVar {
+		t.Errorf("CONTROL_ENABLED=false: cfg %v, err %v; want disabled", cfg, err)
+	}
+}
+
+func TestLoadServeControlNeedsBrokerInLive(t *testing.T) {
+	live := liveMQTT(map[string]string{"CONTROL_ENABLED": "true"})
+	delete(live, "MQTT_BROKER_URL")
+	cfg, err := config.LoadServe(env(live))
+	if cfg != nil {
+		t.Errorf("LoadServe returned config %v, want nil", cfg)
+	}
+	const want = "CONTROL_ENABLED: needs MQTT_BROKER_URL in live mode"
+	if err == nil || err.Error() != want {
+		t.Errorf("LoadServe error = %v, want %q", err, want)
+	}
+
+	if _, err := config.LoadServe(env(map[string]string{"MODE": "mock", "CONTROL_ENABLED": "true"})); err != nil {
+		t.Errorf("mock with control on: %v", err)
+	}
+}
+
+func TestLoadServeControlInvalidBrokerReportsOnce(t *testing.T) {
+	cfg, err := config.LoadServe(env(liveMQTT(map[string]string{
+		"CONTROL_ENABLED": "true",
+		"MQTT_BROKER_URL": "http://broker.example",
+	})))
+	if cfg != nil {
+		t.Errorf("LoadServe returned config %v, want nil", cfg)
+	}
+	const want = "MQTT_BROKER_URL: scheme must be one of mqtt, tcp, mqtts, ssl, tls, ws, wss"
+	if err == nil || err.Error() != want {
+		t.Errorf("LoadServe error = %v, want only %q", err, want)
+	}
+}
+
+func TestLoadServeControlDeviceTimeoutCap(t *testing.T) {
+	cfg, err := config.LoadServe(env(liveMQTT(map[string]string{"CONTROL_ENABLED": "true", "DEVICE_TIMEOUT": "11s"})))
+	if cfg != nil {
+		t.Errorf("LoadServe returned config %v, want nil", cfg)
+	}
+	const want = "DEVICE_TIMEOUT: at most 10s when CONTROL_ENABLED=true"
+	if err == nil || err.Error() != want {
+		t.Errorf("LoadServe error = %v, want %q", err, want)
+	}
+
+	if _, err := config.LoadServe(env(liveMQTT(map[string]string{"CONTROL_ENABLED": "true", "DEVICE_TIMEOUT": "10s"}))); err != nil {
+		t.Errorf("DEVICE_TIMEOUT=10s with control on: %v", err)
+	}
+	if _, err := config.LoadServe(env(liveMQTT(map[string]string{"DEVICE_TIMEOUT": "11s"}))); err != nil {
+		t.Errorf("DEVICE_TIMEOUT=11s with control off: %v", err)
+	}
+}
+
+func TestControlEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+		want bool
+	}{
+		{"off", config.Config{Mode: config.ModeMock}, false},
+		{"mock", config.Config{Mode: config.ModeMock, ControlEnabledVar: true}, true},
+		{"live with broker", config.Config{Mode: config.ModeLive, ControlEnabledVar: true, MQTTBrokerURL: "mqtt://broker.example:1883"}, true},
+		{"live without broker", config.Config{Mode: config.ModeLive, ControlEnabledVar: true}, false},
+		{"live with broker, off", config.Config{Mode: config.ModeLive, MQTTBrokerURL: "mqtt://broker.example:1883"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cfg.ControlEnabled(); got != tc.want {
+				t.Errorf("ControlEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadIgnoresControlVariables(t *testing.T) {
+	for _, tc := range controlInvalid {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			cfg, err := config.Load(env(map[string]string{tc.key: tc.val}))
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.ControlEnabledVar || cfg.ControlMaxChargeW != 1000 || cfg.ControlMaxDischargeW != 800 {
+				t.Errorf("Load = %+v, want the control defaults", *cfg)
+			}
+		})
+	}
+	if _, err := config.Load(env(map[string]string{"MODE": "live", "DEVICE_HOST": "192.0.2.7", "CONTROL_ENABLED": "true", "DEVICE_TIMEOUT": "11s"})); err != nil {
+		t.Errorf("Load with control on, no broker and an 11s timeout: %v", err)
+	}
+}
+
+func TestLogValueIncludesControl(t *testing.T) {
+	cfg, err := config.LoadServe(env(map[string]string{"CONTROL_ENABLED": "true"}))
+	if err != nil {
+		t.Fatalf("LoadServe: %v", err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("x", "config", cfg)
+	out := buf.String()
+	for _, want := range []string{
+		"control_enabled=true",
+		"control_max_charge_power=1000",
+		"control_max_discharge_power=800",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log output does not contain %s:\n%s", want, out)
+		}
 	}
 }

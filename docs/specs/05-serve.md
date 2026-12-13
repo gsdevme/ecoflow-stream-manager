@@ -34,12 +34,12 @@ connection is dialled:
 ## Configuration
 
 Besides `MODE`, the `DEVICE_*` and the `LOG_*` variables (see `.env.dist`),
-`serve` uses the four polling and HTTP variables and seven MQTT variables,
-read by `config.LoadServe`. Every invalid variable is reported at once with
-the rest, and the logged config shows all eleven. Only `serve` reads them:
-`capture` loads its configuration with `config.Load`, which leaves their
-defaults in place, so a bad `HTTP_ADDR` or `MQTT_TOPIC_PREFIX` never stops a
-capture.
+`serve` uses the four polling and HTTP variables, seven MQTT variables and
+three device control variables, read by `config.LoadServe`. Every invalid
+variable is reported at once with the rest, and the logged config shows all
+fourteen. Only `serve` reads them: `capture` loads its configuration with
+`config.Load`, which leaves their defaults in place, so a bad `HTTP_ADDR`,
+`MQTT_TOPIC_PREFIX` or `CONTROL_ENABLED` never stops a capture.
 
 | Variable | Default | Rule |
 |---|---|---|
@@ -54,6 +54,9 @@ capture.
 | `MQTT_TOPIC_PREFIX` | `ecoflow-stream` | Every mode. Non-empty; no `+`, `#`, NUL or leading or trailing `/`. |
 | `HA_DISCOVERY_PREFIX` | `homeassistant` | Every mode. As `MQTT_TOPIC_PREFIX`. |
 | `HA_OBJECT_ID_PREFIX` | `ecoflow_stream` | Every mode. Lower-case letters, digits and underscores only (`^[a-z0-9_]+$`). |
+| `CONTROL_ENABLED` | `false` | Every mode. Empty, `false` or `true`; anything else is an error. |
+| `CONTROL_MAX_CHARGE_POWER` | `1000` | Every mode. Whole watts, 50 to 2500, a multiple of 50. |
+| `CONTROL_MAX_DISCHARGE_POWER` | `800` | Every mode. Whole watts, 50 to 2500, a multiple of 50. |
 
 The polling and HTTP variables and the three prefixes are validated in every
 mode. MQTT is on only in live mode with `MQTT_BROKER_URL` set. The broker
@@ -63,6 +66,19 @@ error quotes either.
 
 `DEVICE_TIMEOUT` (default 5 s) is the per-request timeout in live mode.
 
+With `CONTROL_ENABLED=true` two cross-checks apply:
+
+- in live mode without `MQTT_BROKER_URL` start-up is refused with
+  `CONTROL_ENABLED: needs MQTT_BROKER_URL in live mode`, since a plan can
+  only arrive over MQTT;
+- a `DEVICE_TIMEOUT` above 10 s is refused with
+  `DEVICE_TIMEOUT: at most 10s when CONTROL_ENABLED=true`, since it bounds
+  the shutdown release and the heartbeat margin (in mock mode it is not
+  read and stays 5 s).
+
+Control runs when `CONTROL_ENABLED` is true and the mode is mock or MQTT is
+on. See [`08-device-control.md`](08-device-control.md#configuration).
+
 ## Lifecycle
 
 In this order:
@@ -70,12 +86,20 @@ In this order:
 1. Load the configuration; an invalid one fails with `serve: …`.
 2. Apply the two-key rule above.
 3. Build the logger and log `serve starting` with the redacted config and
-   the version (see [`06-container.md`](06-container.md#version)). In live
-   mode without `MQTT_BROKER_URL`, log `mqtt off` at Info.
+   the version (see [`06-container.md`](06-container.md#version)). With
+   control on, log `control on` at Info with `max_charge_w` and
+   `max_discharge_w`. In live mode without `MQTT_BROKER_URL`, log `mqtt off`
+   at Info.
 4. In mock mode, start the mock device.
-5. Build the poller. Options it refuses, such as a `POLL_PACE` too long for
-   the fast pass to fit `POLL_FAST_INTERVAL`, fail with `serve: poller: …`
-   before the bind or any dial.
+5. Build the poller. With control off it dials through the read-only
+   adapter, whose connection has no write method. With control on, build the
+   plan store with the two caps (in mock mode closing its recovery at once,
+   logged as `control plan recovery: none`), dial through the control
+   adapter and give the poller the store, so its first cycle releases any
+   stale override before MQTT has connected. Options the poller refuses,
+   such as a `POLL_PACE` too long for the fast pass to fit
+   `POLL_FAST_INTERVAL`, fail with `serve: poller: …` before the bind or any
+   dial.
 6. Bind `HTTP_ADDR` synchronously. A bind error fails with `serve: listen: …`
    before any dial. Then log `serve listening` with the bound address and
    start serving HTTP.
@@ -85,8 +109,11 @@ In this order:
    then either build the broker client and connect under
    `context.WithoutCancel` (live mode) or use the discarding or hooked
    publisher (mock mode), run the republish pass and run the loop. A broker
-   that is down never stops start-up or the poller. See
-   [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#start-up-and-teardown).
+   that is down never stops start-up or the poller. With control on the
+   broker client carries the two plan subscriptions, and in mock mode the
+   bridge calls `Hooks.OnInbound`. See
+   [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md#start-up-and-teardown)
+   and [`08-device-control.md`](08-device-control.md#serve-wiring).
 9. Wait for the context to end (SIGINT or SIGTERM) or the HTTP server to
    fail (`serve: http: …`).
 
@@ -99,7 +126,12 @@ runs within 5 s of a context derived with `context.WithoutCancel`, is
 skipped when its client or service was never built, and on failure is
 logged at Warn (`mqtt offline failed`, `mqtt disconnect failed`) without
 changing the exit status. Then stop the poller and wait for it, which closes
-the device connection; shut HTTP down gracefully within 5 s (if that fails,
+the device connection; with control on the poller's shutdown release runs
+first, as soon as the context ends, concurrently with the MQTT teardown,
+and the connection closes only after it. The release finishes within
+`DEVICE_TIMEOUT` plus 3 s of the signal (13 s at the 10 s cap), while the
+MQTT teardown takes at most 15 s, so the poller wait ends by 15 s and the
+whole shutdown, HTTP included, by 20 s. Shut HTTP down gracefully within 5 s (if that fails,
 the server is closed and `http shutdown failed` is logged at Warn); close the
 mock device. A failure in steps 5 or 6 closes the mock
 device if it was started. A signal logs `serve stopping` and exits 0.

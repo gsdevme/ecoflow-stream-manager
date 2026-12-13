@@ -2,12 +2,15 @@
 // real device behind MODE=live plus --live, starts the mock device in mock
 // mode, binds the HTTP listener, then runs the poller, the read-only status
 // page and, unless MQTT is off, the MQTT bridge until the context is
-// cancelled. Once serving, every exit, clean or not, takes one teardown
-// path: stop the MQTT bridge and wait for it, stop its connection-up hooks,
-// publish device and bridge offline and disconnect; then stop the poller
-// and wait for it (it closes the device connection), shut down HTTP, close
-// the mock; an exit before serving closes only what was started. The device
-// address is never logged, rendered or put in an error.
+// cancelled. With CONTROL_ENABLED on it also builds the plan store, dials
+// through the control adapter, gives the store to the poller and to the
+// bridge; with it off the connection cannot write. Once serving, every
+// exit, clean or not, takes one teardown path: stop the MQTT bridge and
+// wait for it, stop its connection-up hooks, publish device and bridge
+// offline and disconnect; then stop the poller and wait for it (it releases
+// the control point, then closes the device connection), shut down HTTP,
+// close the mock; an exit before serving closes only what was started. The
+// device address is never logged, rendered or put in an error.
 
 package cmd
 
@@ -24,6 +27,7 @@ import (
 
 	"github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/config"
+	"github.com/gsdevme/ecoflow-stream-manager/internal/control"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/modbus"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/poller"
 	"github.com/gsdevme/ecoflow-stream-manager/internal/server"
@@ -90,6 +94,21 @@ it publishes into a discarding publisher.`,
 // publish offline and disconnect, so offline goes out while the poller and
 // page still run; MQTT failures never change the result. stdout is unused:
 // serve writes only log lines, to stderr.
+//
+// With control on ([config.Config.ControlEnabled]) start-up adds:
+//  1. log control on with the two caps, after serve starting;
+//  2. dial through controlDialFunc rather than the read-only dialFunc;
+//  3. build the plan store with the caps and, in mock mode, close its
+//     recovery at once with no plan (there is no broker to recover from);
+//  4. give the poller the store as its Controller, so its first cycle
+//     releases any stale override before MQTT has connected;
+//  5. give the bridge the store, for the plan subscriptions and the plan
+//     document, or in mock mode for Hooks.OnInbound.
+//
+// The poller's context derives from ctx, so on a signal its shutdown
+// release runs at once, concurrently with the MQTT teardown; the deferred
+// poller wait then waits for it, and the mock (or the device connection,
+// which the poller closes last) outlives the release.
 func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writer, fl serveFlags, hooks Hooks) error {
 	cfg, err := config.LoadServe(getenv)
 	if err != nil {
@@ -100,6 +119,10 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 	}
 	log := newLogger(cfg, stderr)
 	log.InfoContext(ctx, "serve starting", "config", cfg, "version", buildinfo.Version)
+	controlOn := cfg.ControlEnabled()
+	if controlOn {
+		log.InfoContext(ctx, "control on", "max_charge_w", cfg.ControlMaxChargeW, "max_discharge_w", cfg.ControlMaxDischargeW)
+	}
 	mode := mqttModeOf(cfg)
 	if mode == mqttModeOff {
 		log.InfoContext(ctx, "mqtt off")
@@ -117,17 +140,24 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 		addr = cfg.DeviceAddr()
 	}
 
-	p, err := poller.New(poller.Options{
+	opts := poller.Options{
 		Dial:         dialFunc(addr, cfg.DeviceUnitID, cfg.DeviceTimeout),
 		FastInterval: cfg.PollFastInterval,
 		SlowInterval: cfg.PollSlowInterval,
 		Pace:         cfg.PollPace,
 		Log:          log,
-	})
+	}
+	var plans *control.Store
+	if controlOn {
+		plans = buildPlanStore(ctx, cfg, log)
+		opts.Dial = controlDialFunc(addr, cfg.DeviceUnitID, cfg.DeviceTimeout)
+		opts.Control = storeController{plans}
+	}
+	p, err := poller.New(opts)
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
-	bridge := newMQTTBridge(cfg, mode, log, p, hooks)
+	bridge := newMQTTBridge(cfg, mode, log, p, hooks, plans)
 	var mqttStatus func() server.MQTTStatus
 	if bridge != nil {
 		mqttStatus = bridge.status
@@ -177,6 +207,17 @@ func runServe(ctx context.Context, getenv func(string) string, _, stderr io.Writ
 	case err := <-serveErr:
 		return fmt.Errorf("serve: http: %w", err)
 	}
+}
+
+// buildPlanStore returns the plan store for cfg's power caps. In mock mode
+// there is no broker to recover a retained plan from, so it closes recovery
+// at once with no plan and logs that.
+func buildPlanStore(ctx context.Context, cfg *config.Config, log *slog.Logger) *control.Store {
+	s := control.NewStore(control.DefaultLimits(cfg.ControlMaxChargeW, cfg.ControlMaxDischargeW))
+	if cfg.Mode == config.ModeMock && s.CloseRecovery(time.Now()) {
+		log.InfoContext(ctx, "control plan recovery: none")
+	}
+	return s
 }
 
 // newHTTPServer returns an HTTP server for h with bounded timeouts and

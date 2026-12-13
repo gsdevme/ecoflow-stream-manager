@@ -73,10 +73,14 @@ func TestServePublishesToHookedPublisher(t *testing.T) {
 	if last, ok := rec.Last(base + "/availability"); !ok || string(last.Payload) != "online" {
 		t.Errorf("bridge availability = %q, want online", last.Payload)
 	}
-	discovery := map[string]bool{}
+	discovery, removed := map[string]bool{}, map[string]bool{}
 	for _, r := range rec.Records() {
 		if strings.HasPrefix(r.Topic, "homeassistant/") && strings.HasSuffix(r.Topic, "/config") {
-			discovery[r.Topic] = true
+			if len(r.Payload) == 0 {
+				removed[r.Topic] = true
+			} else {
+				discovery[r.Topic] = true
+			}
 		}
 		if !r.Retain {
 			t.Errorf("%s published without retain", r.Topic)
@@ -84,6 +88,14 @@ func TestServePublishesToHookedPublisher(t *testing.T) {
 	}
 	if len(discovery) != 38 {
 		t.Errorf("discovery topics = %d, want 38", len(discovery))
+	}
+	for _, topic := range controlConfigTopics() {
+		if !removed[topic] || discovery[topic] {
+			t.Errorf("%s: want only an empty control removal with control off", topic)
+		}
+	}
+	if len(removed) != 8 {
+		t.Errorf("empty discovery payloads = %d, want 8", len(removed))
 	}
 	section := mqttSection(page(t, httpAddr))
 	if !strings.Contains(section, "mock (discarding)") {

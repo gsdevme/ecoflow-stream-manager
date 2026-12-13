@@ -658,3 +658,112 @@ as `addr`, then `mock-device stopped` on the way out. It ignores `MODE` and
 every environment variable. It exists so other local tools can be tried
 against the simulator; pointing `serve` at it needs `MODE=live`, which only
 the owner runs.
+
+## Configuration
+
+`config.LoadServe` reads three variables in every mode, so mock mode and
+tests can turn control on; `capture` (`config.Load`) neither reads nor
+validates them. All three are in `.env.dist` and in the logged config
+(`control_enabled`, `control_max_charge_power`,
+`control_max_discharge_power`).
+
+| Variable | Default | Rule |
+|---|---|---|
+| `CONTROL_ENABLED` | `false` | Empty, `false` or `true`; anything else is an error. |
+| `CONTROL_MAX_CHARGE_POWER` | `1000` | Whole watts, 50 to 2500, a multiple of 50. |
+| `CONTROL_MAX_DISCHARGE_POWER` | `800` | Whole watts, 50 to 2500, a multiple of 50. |
+
+- In live mode, `CONTROL_ENABLED=true` with no `MQTT_BROKER_URL` is refused:
+  `CONTROL_ENABLED: needs MQTT_BROKER_URL in live mode`. A plan can only
+  arrive over MQTT, so control without a broker would only ever release.
+- With `CONTROL_ENABLED=true`, a `DEVICE_TIMEOUT` above 10 s is refused:
+  `DEVICE_TIMEOUT: at most 10s when CONTROL_ENABLED=true`. It bounds both
+  the shutdown release and the heartbeat margin. In mock mode
+  `DEVICE_TIMEOUT` is not read, so the default 5 s applies.
+- `Config.ControlEnabled()` is true when `CONTROL_ENABLED` is true and either
+  the mode is mock or MQTT is enabled.
+- The caps are the limits of validation rule 13: a window above its cap is
+  rejected, never reduced. 2500 W is below both capability registers and
+  well inside `s16`.
+
+## Serve wiring
+
+`internal/cmd` is the only package that sees the store, the Modbus client
+and the MQTT client together.
+
+**The dial adapters.** With control off, `dialFunc` wraps each connection in
+`readOnlyConn` (`ReadHolding` and `Close` only), so no type assertion can
+reach a write method and the poller, which asserts `RegisterWriter` only
+with control on, never writes. With control on, `controlDialFunc` returns a
+`controlConn`, which adds `WriteRegister` and refuses, before sending, any
+address outside `stream.ControlWritable`, a control point other than 0 or
+1, a heartbeat other than 1 and a target beyond ±2500 W, with
+`errNotWritable` (the poller counts it as a failed write; it would be a
+bug). Dial errors never name the device address.
+
+**The controller adapter.** `storeController` adapts the store to
+`poller.Controller`: `Want` is copied field for field into `poller.Want`,
+and `Changed` is the store's channel. With control off the poller gets a nil
+`Controller`, never a typed nil.
+
+**Start-up.** With control on, `serve` logs `control on` (Info,
+`max_charge_w`, `max_discharge_w`) after `serve starting`, builds the store
+with the caps and the default limits, dials through `controlDialFunc`, and
+gives the store to the poller and to the MQTT bridge. The poller starts as
+before; its first cycle releases any stale override before MQTT has
+connected.
+
+**The bridge with control on.** The publisher service gets
+`ha.Control = true`, so discovery carries the eight control configs, and
+`Options.Plan` is `planDocument(store, poller)`: not available while
+recovery is open (`pending` or `unavailable`), afterwards the plan state
+document of the store's view with the snapshot's reconcile state and last
+release. With a broker the client subscribes, on every connection, to:
+
+| Topic | Retain handling | Handler |
+|---|---|---|
+| `<base>/plan/set` | 2 (a retained command is never replayed) | a retained message is ignored with `control plan command retained; ignored` (Warn); otherwise `Store.Command`, logged as `control plan accepted` (Info, `revision`, `windows`, `active`), `control plan unchanged` (Debug, `revision`) or `control plan rejected` (Warn, `reason`, `bytes`) |
+| `<base>/plan` | 0 | a retained message while recovery is open goes to `Store.Recover`, logged as `control plan recovered` (Info, `revision`, `windows`) or `control plan recovery discarded` (Warn, `reason`); a live message (the daemon's own publish echoed back) and anything after recovery has closed are ignored |
+
+The handlers run on the MQTT client's routing goroutine: they only parse,
+validate, swap the plan and log, and never block or publish. Plans are
+logged as summaries, never in full.
+
+**The recovery timer.** `OnSubscribed(true)` while recovery is not closed
+calls `Store.Subscribed` (an `unavailable` recovery is `pending` again) and
+starts a fresh 5 s `time.AfterFunc` in place of any pending grace. When it
+fires it calls `Store.CloseRecovery` and, if that closed recovery, logs
+`control plan recovery: none` (Info). The client's `OnConnectionDown` stops
+a pending grace, so a grace cannot close recovery while the connection is
+down; the retained plan the broker sends after the next granted subscribe
+is still recovered. A granted subscribe after recovery has closed starts
+nothing. Teardown stops the timer, and no grace starts after it.
+
+**Unavailable.** `OnSubscribed(false)` while recovery is not closed calls
+`Store.Unavailable`, stops a pending grace (so only a granted subscribe can
+close recovery with no plan) and logs `control plan recovery unavailable`
+(Error, `topic` the plan topic) once per failure streak; a granted subscribe
+ends the streak. While unavailable no plan document is published and `Want`
+holds nothing. The client retries the subscribe every 5 minutes and on every
+reconnect; an accepted command still closes recovery. A broker-mode bridge
+that goes idle without ever subscribing (the device reported no serial
+number, or the client could not be built or started) also calls
+`Store.Unavailable`, so recovery reads `unavailable` rather than `pending`
+for the rest of the run; nothing is held.
+
+**Mock mode.** There is no broker: `serve` closes recovery at start-up and
+logs `control plan recovery: none`. Once the bridge's service exists it
+calls `Hooks.OnInbound(deliver)`; `deliver(topic, payload, retained)`
+dispatches the two plan topics to the same handlers. `OnInbound` is never
+called with control off.
+
+**The bridge with control off.** No subscription, no `OnInbound`, no plan
+document; every republish pass publishes the control removal (empty retained
+payloads on the eight control discovery topics and on `<base>/plan`).
+
+**Shutdown.** The poller's context derives from the signal context, so its
+shutdown release runs as soon as the context ends, concurrently with the
+MQTT teardown, and the poller closes the device connection (and `serve` the
+mock device) only after it. At the 10 s `DEVICE_TIMEOUT` cap the release is
+done by 13 s; the MQTT teardown takes at most 15 s and HTTP shutdown 5 s
+more, 20 s in all.

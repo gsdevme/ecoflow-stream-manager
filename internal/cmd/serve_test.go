@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,6 +55,13 @@ func runServeGuarded(t *testing.T, vars map[string]string, args ...string) (*hoo
 // result arrives on.
 func startServe(t *testing.T, hooks cmd.Hooks) (addr string, mock *mockdevice.Server, cancel context.CancelFunc, done <-chan error) {
 	t.Helper()
+	return startServeWith(t, serveEnv(nil), io.Discard, hooks)
+}
+
+// startServeWith is startServe with the environment vars and the log
+// destination stderr.
+func startServeWith(t *testing.T, vars map[string]string, stderr io.Writer, hooks cmd.Hooks) (addr string, mock *mockdevice.Server, cancel context.CancelFunc, done <-chan error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	addrC := make(chan string, 1)
@@ -68,7 +76,7 @@ func startServe(t *testing.T, hooks cmd.Hooks) (addr string, mock *mockdevice.Se
 	hooks.OnServe = func(a string) { addrC <- a }
 	result := make(chan error, 1)
 	go func() {
-		result <- cmd.RunWith(ctx, []string{"serve"}, env(serveEnv(nil)), io.Discard, io.Discard, hooks)
+		result <- cmd.RunWith(ctx, []string{"serve"}, env(vars), io.Discard, stderr, hooks)
 	}()
 	select {
 	case addr = <-addrC:
@@ -262,5 +270,80 @@ func TestServeLogsDeviceID(t *testing.T) {
 	}
 	if strings.Contains(out, `"msg":"mqtt off"`) {
 		t.Error("mock mode logged mqtt off")
+	}
+}
+
+// inbox captures the dispatcher serve hands to Hooks.OnInbound.
+type inbox struct {
+	mu      sync.Mutex
+	deliver func(topic string, payload []byte, retained bool)
+}
+
+func (i *inbox) set(d func(string, []byte, bool)) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.deliver = d
+}
+
+// await returns the dispatcher once serve has handed it over.
+func (i *inbox) await(t *testing.T) func(string, []byte, bool) {
+	t.Helper()
+	var d func(string, []byte, bool)
+	waitFor(t, 10*time.Second, "OnInbound called", func() bool {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		d = i.deliver
+		return d != nil
+	})
+	return d
+}
+
+func TestServeControlMockReconciles(t *testing.T) {
+	var logs lockedBuffer
+	in := &inbox{}
+	_, mock, cancel, done := startServeWith(t, serveEnv(map[string]string{"CONTROL_ENABLED": "true", "LOG_FORMAT": "json"}), &logs,
+		cmd.Hooks{OnInbound: in.set})
+	deliver := in.await(t)
+	until := time.Now().Add(3 * time.Minute).UTC().Format(time.RFC3339)
+	deliver("ecoflow-stream/102c5e939dae/plan/set", []byte(`{"windows":[{"mode":"charge","power":200,"until":"`+until+`"}]}`), false)
+	waitFor(t, 10*time.Second, "control taken at 200 W", func() bool {
+		c := mock.Control()
+		return c.Point == 1 && c.TargetW == 200 && c.Active
+	})
+	deliver("ecoflow-stream/102c5e939dae/plan/set", []byte(`{"windows":[]}`), false)
+	waitFor(t, 3*time.Second, "control released", func() bool { return mock.Control().Point == 0 })
+	cancel()
+	awaitResult(t, done, 5*time.Second)
+
+	out := logs.String()
+	starting, on := strings.Index(out, `"msg":"serve starting"`), strings.Index(out, `"msg":"control on"`)
+	if starting < 0 || on < starting {
+		t.Fatalf("want serve starting followed by control on in:\n%s", out)
+	}
+	rec := startLine(t, out, "control on")
+	if rec["level"] != "INFO" || rec["max_charge_w"] != 1000.0 || rec["max_discharge_w"] != 800.0 {
+		t.Errorf("control on = %v, want INFO with max_charge_w 1000, max_discharge_w 800", rec)
+	}
+	startLine(t, out, "control plan recovery: none")
+}
+
+func TestServeControlOffLogsNothing(t *testing.T) {
+	var logs lockedBuffer
+	called := false
+	_, mock, cancel, done := startServeWith(t, serveEnv(map[string]string{"LOG_FORMAT": "json"}), &logs,
+		cmd.Hooks{OnInbound: func(func(string, []byte, bool)) { called = true }})
+	waitFor(t, 10*time.Second, "device id logged", func() bool {
+		return strings.Contains(logs.String(), `"msg":"device id"`)
+	})
+	cancel()
+	awaitResult(t, done, 5*time.Second)
+	if strings.Contains(logs.String(), `"msg":"control on"`) {
+		t.Error("control off logged control on")
+	}
+	if n := mock.FunctionCounts()[6]; n != 0 {
+		t.Errorf("mock saw %d function 06 requests with control off, want 0", n)
+	}
+	if called {
+		t.Error("OnInbound called with control off")
 	}
 }
