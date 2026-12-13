@@ -64,9 +64,12 @@ over older patterns.
 ## JSON
 
 - Stick with stdlib `encoding/json` (struct tags, `json.RawMessage` for
-  deferred parsing, `json.Number` for numeric precision). Only reach for
-  `encoding/json/v2` if the repo explicitly enables it (`GOEXPERIMENT`); do
-  not import it speculatively.
+  deferred parsing, `json.Number` for numeric precision). `encoding/json/v2`
+  and `encoding/json/jsontext` are generally available in Go 1.27 with no
+  `GOEXPERIMENT`; use them where strictness matters
+  (`RejectUnknownMembers(true)`, `MatchCaseInsensitiveNames(false)`,
+  duplicate names rejected by default, as `internal/control` does); v1 stays
+  fine for encoding typed structs.
 - Model wire payloads as typed structs, not `map[string]any`.
 
 ## Misc

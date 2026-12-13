@@ -34,6 +34,242 @@ failing on a forbidden internal import or on a package with no row.
 Test files and the `e2e` suite are exempt.
 A new package needs a row here and in the test's table before it can land.
 
+## The plan
+
+`internal/control` holds the plan. It is pure: no I/O, no goroutines, no
+clock (every method that reads or changes plan state takes `now`;
+`RecoveryClosed` and `Changed` take none), and it imports no internal
+package.
+
+### Command
+
+Home Assistant publishes a plan on `<MQTT_TOPIC_PREFIX>/<device id>/plan/set`,
+QoS 1, not retained:
+
+```json
+{"windows":[
+  {"mode":"charge","power":200,"until":"2026-12-13T13:00:00Z"},
+  {"mode":"discharge","power":400,"from":"2026-12-13T15:00:00Z","until":"2026-12-13T16:00:00Z"}
+]}
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `windows` | array, required | 0 to 48 windows. `[]` cancels everything. |
+| `mode` | string, required | `charge` or `discharge`. |
+| `power` | integer, required | Whole watts, 0 or more, at most `CONTROL_MAX_CHARGE_POWER` for `charge` or `CONTROL_MAX_DISCHARGE_POWER` for `discharge`, checked on the value as sent, then rounded towards zero to a multiple of 50. The mode gives the direction; the number is never signed. |
+| `from` | string, optional | RFC 3339 with an offset. Missing or in the past means now. |
+| `until` | string, required | RFC 3339 with an offset. |
+
+The payload is at most 16384 bytes; a larger one is rejected before it is
+decoded.
+
+- A plan is accepted or rejected whole. An accepted plan replaces the current
+  one whole; a rejected plan leaves the current plan running and is recorded,
+  with its time, as the last rejection. A later accepted plan does not clear
+  the last rejection.
+- Times are normalised to UTC and truncated to the whole second as they are
+  parsed, before any other rule, since the plan document keeps whole
+  seconds: a recovered plan then equals the command it came from, so an
+  identical re-send after a restart keeps the revision. The accepted plan
+  shows the truncated times. Windows are sorted by `from`. Touching windows
+  (one's `until` equals the next one's `from`) are allowed.
+- `charge` at power P sets the battery target to +P, `discharge` to −P; 0 W
+  holds the battery idle under control. Rounding happens after the cap check,
+  so `1020` with a 1000 W cap is rejected, `175` becomes `150` and `40`
+  becomes `0`.
+- **An identical plan** keeps the current revision and window IDs: the
+  current plan's windows not yet ended, each with `from` clamped to now,
+  equal (mode, rounded power, from, until) to the new windows likewise
+  clamped. A re-send therefore changes nothing. A current window in its
+  last 60 s, which validation drops from the new plan as ending too soon,
+  is compared with the windows the command dropped instead: re-sent, it is
+  ignored, so the re-send keeps the revision and the window runs to its
+  end; left out (a cancel, or a plan without it) or changed, the plans
+  differ and the new one replaces the current one.
+- **A changed plan carries over a re-sent window in its last 60 s.** When
+  the plans differ elsewhere, a current window the command re-sent
+  unchanged but validation dropped as ending within 60 s stays in the new
+  revision (with `from` clamped to now and a new window ID), so it runs to
+  its `until` rather than ending early with `plan_changed`. It is carried
+  only when it ends by the first new window's `from`; a new window that
+  overlaps it replaces it, so the plan never holds overlapping windows.
+  A carried window adds nothing to the 48-window or 48 h limits, since it
+  was among the windows sent and ends within 60 s.
+
+### Strict decoding
+
+The command is decoded with `encoding/json/v2` (standard library in
+Go 1.27, no `GOEXPERIMENT`) into a typed wire struct with
+`RejectUnknownMembers(true)`, `MatchCaseInsensitiveNames(false)`,
+`AllowDuplicateNames(false)` and `AllowInvalidUTF8(false)`; the last three are
+v2's defaults, passed so the intent is in the code. v1's `encoding/json`
+would accept `{"Windows":[]}` (it matches names case-insensitively) and a
+duplicate name (the last one wins), so it is not used for parsing. The whole
+payload's syntax is checked before the typed decode, so a syntax error
+anywhere wins over a type error before it. `power` is kept as a raw JSON
+value and parsed with `strconv.Atoi`, so a fraction or exponent gets a fixed
+reason rather than the decoder's text.
+
+Decoder errors map to fixed reasons by type: a syntax error for a duplicate
+name is rule 4, any other syntax error rule 2 (with its byte offset); a
+semantic error for an unknown name is rule 3, any other rule 5 (with its JSON
+pointer). The member name is the pointer's last token.
+
+### Validation
+
+The first failing rule wins. `N` is the window's 1-based position as sent.
+Quoted user text is shown with `%q` after being cut to 40 runes, and a reason
+is cut to 200 runes, so both stay valid UTF-8.
+
+| # | Rule | Reason |
+|---|---|---|
+| 1 | Payload at most 16384 bytes | `plan larger than 16384 bytes` |
+| 2 | Valid JSON, nothing after the object | `not valid JSON at byte <offset>` |
+| 3 | No unknown member at any level, names matched with exact case | `unknown field "<name>"` |
+| 4 | No duplicate member name in any object | `duplicate field "<name>"` |
+| 5 | Each member has its type (object, array, strings; `power` a JSON number) | `field "<pointer>" has the wrong type` |
+| 6 | `windows` present and not null | `missing "windows"` |
+| 7 | At most 48 windows | `too many windows: <n>, at most 48` |
+| 8 | `mode` present | `window N: missing "mode"` |
+| 9 | `mode` is `charge` or `discharge` | `window N: mode "<m>" is not charge or discharge` |
+| 10 | `power` present | `window N: missing "power"` |
+| 11 | `power` is a whole number (no fraction or exponent) | `window N: power <p> is not a whole number of watts` |
+| 12 | `power` ≥ 0 | `window N: power <p> is negative; the mode gives the direction` |
+| 13 | `power` within the mode's cap | `window N: charge power <p> W is over the <cap> W limit` (or `discharge`) |
+| 14 | `until` present | `window N: missing "until"` |
+| 15 | `until`, then `from`, parse as RFC 3339 with an offset | `window N: until "<t>" is not an RFC 3339 time with an offset` (same for `from`) |
+| 16 | `from` before `until` | `window N: from is not before until` |
+| — | Windows with `until` ≤ now + 60 s are dropped, not rejected | — |
+| 17 | `until` at most 48 h after now | `window N: until is more than 48 h ahead` |
+| 18 | At least 60 s from `max(from, now)` to `until` | `window N: lasts <d> s, at least 60 s` |
+| 19 | No overlap after sorting | `windows <a> and <b> overlap` (positions as sent, smaller first) |
+
+- **Rule-major.** Rules 8 to 16 are checked rule by rule across all windows
+  as sent, so the lowest-numbered failing rule wins, ties going to the lowest
+  `N`; then rules 17 and 18 likewise over the kept windows, then 19. Rule 5's
+  check that `power` is a JSON number runs across all windows before rule 8,
+  so a `"200"` in window 2 beats a missing `mode` in window 1.
+- **Null is missing.** A member set to `null` counts as absent (rules 6, 8,
+  10 and 14); a null `from` means now.
+- **Large integers.** A whole `power` too large for an `int` keeps its rule
+  by sign, with the number as sent: positive fails rule 13, negative rule 12.
+- **Ended windows are dropped, not rejected.** A plan Home Assistant re-sends
+  may hold windows that ended while the daemon was down, so every window that
+  has ended or ends within 60 s is dropped and the rest validated. If none
+  remain, the result is the empty plan, which cancels. A malformed window
+  (rules 8 to 16) is still an error even if it has ended.
+
+### Recovered plan
+
+The retained message on `<MQTT_TOPIC_PREFIX>/<device id>/plan` is the
+daemon's own plan state document. Recovery decodes it in two steps, because
+`RejectUnknownMembers` applies to the whole value, not one level: the top
+level decodes into a map of raw values with the strict options (duplicate
+names and invalid UTF-8 still fail), then the exact key `windows` decodes
+strictly into the window wire type, its error pointers prefixed with
+`/windows`. Other top-level members are ignored. It then applies rules 1 to
+19 (rule 3 only below the top level) with the current caps, dropping ended
+windows and clamping `from` to now. A recovered plan that fails is discarded
+whole and recorded as the last rejection. A recovered plan gets a new
+process-local revision and source `recovered`; one with no windows left is
+identical to the empty start plan (revision 0, source `none`).
+
+### Recovery sequencing
+
+Recovery happens once per process. It starts `pending` and closes on the
+first of:
+
+1. a retained message on `plan`: it is parsed as above and recovery closes
+   whatever the outcome (`recovered`, or `discarded` when it fails);
+2. an accepted command on `plan/set`: the command wins and recovery closes as
+   `none`, since nothing was recovered (the plan's source is `command`);
+3. `CloseRecovery`, which the MQTT bridge calls 5 s after the broker granted
+   both subscriptions with no retained message delivered: recovery closes as
+   `none`. It reports whether it closed recovery.
+
+A refused subscription moves an open recovery to `unavailable`; a later fully
+granted subscription makes it `pending` again. `CloseRecovery` and an
+accepted command also close it from `unavailable`, and a retained plan that
+arrives while unavailable is taken. While recovery is not closed `Want`
+holds nothing. Once closed, later retained messages are ignored. A rejected
+command does not close recovery.
+
+### The store
+
+`Store` keeps the current plan as an immutable value swapped atomically, and,
+under a mutex, the last rejection and the recovery state. `Changed` returns
+a 1-buffered channel signalled without blocking after every change that can
+change `Want`: a plan swap (an accepted different command, a cancel, a
+recovered plan) and recovery closing by any path. An identical re-send and
+a rejection do not signal. Window IDs are `revision<<8 | (index+1)` over the
+sorted windows. `View(now)` returns a copy of the plan, its windows not yet
+ended, the active window, the last rejection, the recovery state and the
+limits.
+
+### Want
+
+`Store.Want(now)` answers "should we hold control now, and at what target?":
+
+- `Hold`: a window contains now (from inclusive, until exclusive) and
+  recovery has closed.
+- `TargetW`: +power for charge, −power for discharge.
+- `Window`: the active window's ID, or 0 for none.
+- `Until`: the active window's end.
+- `Next`: the next instant at which `Want` changes (the active window's end
+  or the next window's start), zero when none.
+
+### The plan state document
+
+Published by the daemon on `<MQTT_TOPIC_PREFIX>/<device id>/plan`, retained:
+
+```json
+{
+  "revision": 3,
+  "accepted_at": "2026-12-13T12:00:05Z",
+  "source": "command",
+  "windows": [
+    {"mode": "charge", "power": 200, "from": "2026-12-13T12:00:05Z", "until": "2026-12-13T13:00:00Z"},
+    {"mode": "discharge", "power": 400, "from": "2026-12-13T15:00:00Z", "until": "2026-12-13T16:00:00Z"}
+  ],
+  "active": {"mode": "charge", "power": 200, "from": "2026-12-13T12:00:05Z", "until": "2026-12-13T13:00:00Z"},
+  "rejected": null,
+  "control": {
+    "state": "holding",
+    "since": "2026-12-13T12:00:12Z",
+    "last_release_reason": "start_up",
+    "last_release_at": "2026-12-13T11:58:40Z"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `revision` | Process-local: 0 before any plan, +1 for each accepted or recovered plan that differs from the current one. |
+| `accepted_at` | When that revision was accepted or recovered; `null` at 0. |
+| `source` | `command`, `recovered` or `none`. |
+| `windows` | The windows not yet ended when the document is built, sorted, rounded, UTC; `[]` when none. |
+| `active` | The window containing now, or `null`. |
+| `rejected` | `{"at": …, "reason": …}` for the last rejection, or `null`. |
+| `control` | The reconcile `state` and `since`, plus `last_release_reason` and `last_release_at`, both `null` until the first release in this process. |
+
+The fields are a typed struct encoded with `encoding/json` in that order, so
+two builds of the same view are byte-equal. Times are RFC 3339 in UTC. The
+last release is process-local: recovery reads only `windows`, never the
+release fields.
+
+**Release reasons**, as `last_release_reason` shows them:
+
+| Value | Release because |
+|---|---|
+| `window_ended` | the active window ended and no window holds now |
+| `plan_changed` | a new plan or a cancel left no window holding now |
+| `start_up` | the first cycle of the process found a non-zero control point |
+| `stale_override` | the first cycle after a reconnect found registers that do not match what the plan wants now (including "nothing") |
+| `fault` | the third consecutive failed write |
+| `target_not_held` | the device changed the target past the rewrite cap |
+| `shutdown` | the context ended |
+
 ## The mock device
 
 The mock device (`internal/mockdevice`) is a behavioural simulator over real
