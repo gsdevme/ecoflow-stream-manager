@@ -1,6 +1,7 @@
 package mqtt
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -18,9 +19,20 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-// warnEvery is how long a connect-error outage waits between Warn
-// reminders; the attempts between them are logged at Debug.
-const warnEvery = 5 * time.Minute
+const (
+	// warnEvery is how long a connect-error outage waits between Warn
+	// reminders; the attempts between them are logged at Debug.
+	warnEvery = 5 * time.Minute
+	// subscribeTimeout bounds one SUBSCRIBE's wait for its SUBACK.
+	subscribeTimeout = 5 * time.Second
+	// resubscribeEvery is how long a connection waits after a failed
+	// subscribe before sending the SUBSCRIBE again.
+	resubscribeEvery = 5 * time.Minute
+	// maxPacketSize is the Maximum Packet Size advertised on CONNECT, so the
+	// broker drops an oversized inbound publish rather than the client
+	// reading it whole before the plan's 16384-byte payload limit applies.
+	maxPacketSize uint32 = 64 * 1024
+)
 
 // defaultPorts maps each broker URL scheme to the port used when the URL
 // names none.
@@ -38,12 +50,47 @@ type Options struct {
 	// Log receives the connection logs; nil discards them.
 	Log *slog.Logger
 	// OnConnectionUp runs in a goroutine on every (re)connect, under a
-	// context that StopHooks cancels.
+	// context that StopHooks cancels. With Subscriptions it runs only once
+	// that connection's subscribe step has finished.
 	OnConnectionUp func(ctx context.Context)
+	// Subscriptions are subscribed on every connection, in one SUBSCRIBE at
+	// QoS 1 with NoLocal off, before OnConnectionUp. Each Handle runs on
+	// paho's routing goroutine, so it must not block or publish. None means
+	// the client subscribes to nothing and installs no inbound handler.
+	Subscriptions []Subscription
+	// OnSubscribed, when set, is told the outcome of each subscribe step of
+	// the current connection: true when the broker granted every
+	// subscription, false when it refused any, the SUBSCRIBE failed or no
+	// SUBACK came within 5 s. It runs before Connected turns true and
+	// before OnConnectionUp, and again after each retry.
+	OnSubscribed func(granted bool)
+	// OnConnectionDown, when set, runs on autopaho's goroutine each time an
+	// established connection is lost, after Connected has turned false and
+	// the connection's generation has ended, and never alongside
+	// OnSubscribed; it must not block. It does not run on Disconnect.
+	OnConnectionDown func()
 }
 
-// Client is a publish-only MQTT 5 client over an autopaho connection
-// manager. Build it with New, then call Connect once; it satisfies
+// Message is one inbound publish, copied off paho's packet.
+type Message struct {
+	Topic    string
+	Payload  []byte
+	Retained bool
+}
+
+// Subscription is one topic to subscribe to on every connection, with the
+// handler its messages are dispatched to by exact topic.
+type Subscription struct {
+	Topic string
+	// RetainHandling is MQTT 5's retain handling option: 0 sends retained
+	// messages on subscribe, 2 never does.
+	RetainHandling byte
+	Handle         func(Message)
+}
+
+// Client is an MQTT 5 client over an autopaho connection manager that
+// publishes at QoS 1 and subscribes to its Subscriptions on every
+// connection. Build it with New, then call Connect once; it satisfies
 // publisher.Publisher.
 type Client struct {
 	cfg autopaho.ClientConfig
@@ -57,6 +104,23 @@ type Client struct {
 
 	cm        atomic.Pointer[autopaho.ConnectionManager]
 	connected atomic.Bool
+	// gen counts connection changes; a subscribe step acts only while the
+	// generation it started under is current. It changes under mu, together
+	// with genEnded, the channel closed when the current generation ends.
+	gen      atomic.Uint64
+	genEnded chan struct{}
+
+	subs         []Subscription
+	handlers     map[string]func(Message)
+	onSubscribed func(granted bool)
+	onDown       func()
+	// reportMu orders OnSubscribed calls with their generation check, so a
+	// stale connection's report never follows a newer one's or the
+	// OnConnectionDown call that ended it.
+	reportMu sync.Mutex
+	// subscribe sends a SUBSCRIBE and waits for its SUBACK; it is the
+	// current connection manager's Subscribe, replaced in tests.
+	subscribe func(ctx context.Context, s *paho.Subscribe) (*paho.Suback, error)
 
 	onUp        func(ctx context.Context)
 	hookCtx     context.Context
@@ -71,11 +135,13 @@ type Client struct {
 
 // New parses and validates opts and builds the client's autopaho
 // configuration; it does no I/O. A broker URL with no port gets its
-// scheme's default port. A URL carrying credentials is refused: they
+// scheme's default port. The CONNECT advertises a Maximum Packet Size of
+// 64 KiB. A URL carrying credentials is refused: they
 // belong in Username and Password, since autopaho prints the URL in its
 // connect errors. The errors for a bad URL are fixed text that neither
 // wraps the parse error nor quotes the URL, since either could carry the
-// password.
+// password. With Subscriptions it installs one inbound message handler,
+// which autopaho carries over to every connection.
 func New(opts Options) (*Client, error) {
 	u, err := url.Parse(opts.BrokerURL)
 	if err != nil {
@@ -93,8 +159,10 @@ func New(opts Options) (*Client, error) {
 	}
 	c := &Client{
 		log: log, serverURL: u.String(), scheme: u.Scheme, hostPort: u.Host, host: u.Hostname(),
-		onUp: opts.OnConnectionUp,
+		onUp: opts.OnConnectionUp, subs: opts.Subscriptions, onSubscribed: opts.OnSubscribed,
+		onDown: opts.OnConnectionDown,
 	}
+	c.subscribe = c.managerSubscribe
 	c.hookCtx, c.cancelHooks = context.WithCancel(context.Background())
 	c.cfg = autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{u},
@@ -113,6 +181,21 @@ func New(opts Options) (*Client, error) {
 		OnConnectionDown: c.onConnectionDown,
 		OnConnectError:   c.onConnectError,
 		ClientConfig:     paho.ClientConfig{ClientID: opts.ClientID},
+		ConnectPacketBuilder: func(cp *paho.Connect, _ *url.URL) (*paho.Connect, error) {
+			if cp.Properties == nil {
+				cp.Properties = &paho.ConnectProperties{}
+			}
+			size := maxPacketSize
+			cp.Properties.MaximumPacketSize = &size
+			return cp, nil
+		},
+	}
+	if len(c.subs) > 0 {
+		c.handlers = make(map[string]func(Message), len(c.subs))
+		for _, s := range c.subs {
+			c.handlers[s.Topic] = s.Handle
+		}
+		c.cfg.OnPublishReceived = []func(paho.PublishReceived) (bool, error){c.onPublishReceived}
 	}
 	return c, nil
 }
@@ -147,9 +230,13 @@ func (c *Client) Publish(ctx context.Context, topic string, payload []byte, reta
 	return nil
 }
 
-// Connected reports whether the broker connection is up, as last told by
-// autopaho's connection-up and connection-down callbacks; Disconnect clears
-// it.
+// Connected reports whether the broker connection is up and ready to
+// publish on, as last told by autopaho's connection-up and connection-down
+// callbacks; Disconnect clears it. Without Subscriptions it turns true on
+// connect. With them it turns true only once the current connection's
+// subscribe step has finished (granted, refused or timed out) and only if
+// that connection is still the current one, so nothing gated on it, such as
+// bridge online, is published before the subscriptions exist.
 func (c *Client) Connected() bool { return c.connected.Load() }
 
 // StopHooks stops new connection-up hooks, cancels running ones and waits
@@ -181,7 +268,7 @@ func (c *Client) Disconnect(ctx context.Context) error {
 		return nil
 	}
 	err := cm.Disconnect(ctx)
-	c.connected.Store(false)
+	c.connectionChanged()
 	if err != nil {
 		return fmt.Errorf("mqtt: disconnect: %w", c.scrub(err))
 	}
@@ -190,27 +277,186 @@ func (c *Client) Disconnect(ctx context.Context) error {
 
 // onConnectionUp is autopaho's OnConnectionUp. It stores cm before starting
 // the hook, since autopaho can call it before NewConnection has returned
-// to Connect, and starts the hook only while the client is not closing.
+// to Connect, and starts a new connection generation. Without
+// subscriptions it marks the client connected and starts the hook; with
+// them it leaves Connected false and starts the subscribe step (see
+// subscribeThenUp), which ends by running the hook. Either goroutine starts
+// only while the client is not closing.
 func (c *Client) onConnectionUp(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 	if cm != nil {
 		c.cm.Store(cm)
 	}
-	c.connected.Store(true)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	g, ended := c.nextGen()
+	if len(c.subs) == 0 {
+		c.connected.Store(true)
+	}
 	c.outage = false
 	c.log.Info("mqtt connected")
-	if c.onUp != nil && !c.closing {
+	switch {
+	case c.closing:
+	case len(c.subs) > 0:
+		c.hooks.Go(func() { c.subscribeThenUp(g, ended) })
+	case c.onUp != nil:
 		c.hooks.Go(func() { c.onUp(c.hookCtx) })
 	}
 }
 
-// onConnectionDown is autopaho's OnConnectionDown. It returns true so that
-// autopaho keeps reconnecting.
+// onConnectionDown is autopaho's OnConnectionDown. It ends the connection's
+// generation, so a subscribe step still running for it changes nothing,
+// runs OnConnectionDown under reportMu, so it follows any OnSubscribed
+// report of the ended connection, and returns true so that autopaho keeps
+// reconnecting.
 func (c *Client) onConnectionDown() bool {
-	c.connected.Store(false)
+	c.connectionChanged()
 	c.log.Warn("mqtt connection lost")
+	if c.onDown != nil {
+		c.reportMu.Lock()
+		c.onDown()
+		c.reportMu.Unlock()
+	}
 	return true
+}
+
+// connectionChanged starts a new generation and clears Connected, under mu
+// so no subscribe step can mark a connection connected after it has gone.
+func (c *Client) connectionChanged() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextGen()
+	c.connected.Store(false)
+}
+
+// nextGen starts a new connection generation, closing the channel of the
+// one it ends, and returns the new generation with the channel that is
+// closed when it ends. The caller holds mu.
+func (c *Client) nextGen() (uint64, <-chan struct{}) {
+	if c.genEnded != nil {
+		close(c.genEnded)
+	}
+	c.genEnded = make(chan struct{})
+	return c.gen.Add(1), c.genEnded
+}
+
+// subscribeThenUp is the connection-up goroutine of generation g with
+// subscriptions; ended is closed when g ends. It subscribes once and
+// reports the outcome; then, if g is still current, it marks the client
+// connected and, unless closing, runs the hook. A failed subscribe is
+// retried every resubscribeEvery, each outcome reported, until one is
+// granted, g ends or StopHooks cancels the hook context; the wait between
+// tries returns as soon as either of the last two happens. A subscribe cut
+// short by StopHooks is not reported.
+func (c *Client) subscribeThenUp(g uint64, ended <-chan struct{}) {
+	ok := c.subscribeOnce()
+	retryAt := time.Now().Add(resubscribeEvery)
+	if c.hookCtx.Err() != nil || !c.report(g, ok) {
+		return
+	}
+	c.mu.Lock()
+	current := c.gen.Load() == g
+	if current {
+		c.connected.Store(true)
+	}
+	runHook := current && !c.closing && c.onUp != nil
+	c.mu.Unlock()
+	if runHook {
+		c.onUp(c.hookCtx)
+	}
+	for !ok {
+		timer := time.NewTimer(time.Until(retryAt))
+		select {
+		case <-c.hookCtx.Done():
+			timer.Stop()
+			return
+		case <-ended:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if c.gen.Load() != g {
+			return
+		}
+		ok = c.subscribeOnce()
+		retryAt = time.Now().Add(resubscribeEvery)
+		if c.hookCtx.Err() != nil || !c.report(g, ok) {
+			return
+		}
+	}
+}
+
+// report passes ok to OnSubscribed if generation g is still current and
+// reports whether it was.
+func (c *Client) report(g uint64, ok bool) bool {
+	c.reportMu.Lock()
+	defer c.reportMu.Unlock()
+	if c.gen.Load() != g {
+		return false
+	}
+	if c.onSubscribed != nil {
+		c.onSubscribed(ok)
+	}
+	return true
+}
+
+// subscribeOnce sends one SUBSCRIBE for every subscription, at QoS 1 with
+// NoLocal off, bounded by subscribeTimeout under the hook context, and
+// reports whether the broker granted all of them. Every reason code of
+// 0x80 or above is logged as mqtt subscribe refused with its topic; a
+// SUBSCRIBE that got no SUBACK is logged as mqtt subscribe failed with the
+// scrubbed error, unless StopHooks cut it short. paho returns the SUBACK
+// together with an error when it carries a refusal, so the SUBACK's codes
+// are read whenever it is present.
+func (c *Client) subscribeOnce() bool {
+	ctx, cancel := context.WithTimeout(c.hookCtx, subscribeTimeout)
+	defer cancel()
+	opts := make([]paho.SubscribeOptions, len(c.subs))
+	for i, s := range c.subs {
+		opts[i] = paho.SubscribeOptions{Topic: s.Topic, QoS: 1, RetainHandling: s.RetainHandling}
+	}
+	sa, err := c.subscribe(ctx, &paho.Subscribe{Subscriptions: opts})
+	if sa == nil {
+		if c.hookCtx.Err() == nil {
+			c.log.Warn("mqtt subscribe failed", "err", c.scrub(err))
+		}
+		return false
+	}
+	ok := err == nil && len(sa.Reasons) == len(opts)
+	for i, code := range sa.Reasons {
+		if code >= 0x80 {
+			ok = false
+			topic := ""
+			if i < len(opts) {
+				topic = opts[i].Topic
+			}
+			c.log.Warn("mqtt subscribe refused", "topic", topic, "reason_code", int(code))
+		}
+	}
+	return ok
+}
+
+// managerSubscribe is the default subscribe: the current connection
+// manager's Subscribe.
+func (c *Client) managerSubscribe(ctx context.Context, s *paho.Subscribe) (*paho.Suback, error) {
+	cm := c.cm.Load()
+	if cm == nil {
+		return nil, errors.New("mqtt: not connected")
+	}
+	return cm.Subscribe(ctx, s)
+}
+
+// onPublishReceived is the inbound message handler, run on paho's routing
+// goroutine. It copies the message's topic, payload and retain flag, hands
+// the copy to the subscription with that exact topic, if any, and returns.
+func (c *Client) onPublishReceived(pr paho.PublishReceived) (bool, error) {
+	p := pr.Packet
+	if p == nil {
+		return true, nil
+	}
+	if h := c.handlers[p.Topic]; h != nil {
+		h(Message{Topic: p.Topic, Payload: bytes.Clone(p.Payload), Retained: p.Retain})
+	}
+	return true, nil
 }
 
 // onConnectError is autopaho's OnConnectError. It logs at Warn on the

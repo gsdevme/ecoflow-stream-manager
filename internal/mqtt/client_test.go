@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/eclipse/paho.golang/packets"
 )
 
 func TestClientConfig(t *testing.T) {
@@ -51,12 +52,67 @@ func TestClientConfig(t *testing.T) {
 		t.Errorf("WillProperties = %+v, want none (no Will delay)", cfg.WillProperties)
 	}
 	if len(cfg.OnPublishReceived) != 0 {
-		t.Error("an inbound message handler is set; the client subscribes to nothing")
+		t.Error("an inbound message handler is set without subscriptions")
+	}
+
+	sub, err := New(Options{
+		BrokerURL: "mqtt://broker.example:1883", ClientID: "esm_1",
+		Subscriptions: []Subscription{{Topic: "ecoflow-stream/0123456789ab/plan", Handle: func(Message) {}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(sub.cfg.OnPublishReceived); n != 1 {
+		t.Errorf("%d inbound message handlers with subscriptions, want exactly 1", n)
 	}
 }
 
+func TestConnectAdvertisesMaximumPacketSize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, err := New(Options{BrokerURL: "mqtt://broker.example:1883", ClientID: "esm"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan *packets.ControlPacket, 1)
+		c.cfg.AttemptConnection = func(context.Context, autopaho.ClientConfig, *url.URL) (net.Conn, error) {
+			client, broker := net.Pipe()
+			go func() {
+				defer func() { _ = broker.Close() }()
+				if cp, err := packets.ReadPacket(broker); err == nil {
+					select {
+					case got <- cp:
+					default:
+					}
+				}
+			}()
+			return client, nil
+		}
+		if err := c.Connect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		cp := <-got
+		if err := c.Disconnect(t.Context()); err != nil {
+			t.Fatalf("Disconnect = %v", err)
+		}
+		connect, ok := cp.Content.(*packets.Connect)
+		if !ok {
+			t.Fatalf("first packet is %s, want CONNECT", cp.PacketType())
+		}
+		if p := connect.Properties; p == nil || p.MaximumPacketSize == nil || *p.MaximumPacketSize != 65536 {
+			t.Errorf("CONNECT properties = %+v, want Maximum Packet Size 65536", p)
+		}
+	})
+}
+
 func TestOnConnectionDownKeepsReconnecting(t *testing.T) {
-	c, err := New(Options{BrokerURL: "mqtt://broker.example:1883", ClientID: "esm"})
+	var downs int
+	var c *Client
+	c, err := New(Options{BrokerURL: "mqtt://broker.example:1883", ClientID: "esm", OnConnectionDown: func() {
+		downs++
+		if c.Connected() {
+			t.Error("Connected true inside OnConnectionDown")
+		}
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +125,9 @@ func TestOnConnectionDownKeepsReconnecting(t *testing.T) {
 	}
 	if c.Connected() {
 		t.Error("Connected true after OnConnectionDown")
+	}
+	if downs != 1 {
+		t.Errorf("OnConnectionDown ran %d times, want 1", downs)
 	}
 }
 
