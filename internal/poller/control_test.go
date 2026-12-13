@@ -70,10 +70,10 @@ func TestDecide(t *testing.T) {
 				return ""
 			}},
 		{name: "retry not due", rb: readback{0, 0}, w: w1,
-			mem:  memory{started: true, retryAt: now.Add(5 * time.Second), failed: failedTarget},
+			mem:  memory{started: true, retryAt: now.Add(5 * time.Second), failed: failedTarget, retrying: true},
 			wake: now.Add(5 * time.Second)},
 		{name: "retry scope", rb: readback{1, 0},
-			mem: memory{started: true, acted: w1, retryAt: now.Add(5 * time.Second), failed: failedTarget},
+			mem: memory{started: true, acted: w1, retryAt: now.Add(5 * time.Second), failed: failedTarget, retrying: true},
 			ops: []ctlOp{release(Want{}, telemetry.ReleasePlanChanged), read}},
 		{name: "take: point once target read", rb: readback{0, 200}, w: w1, mem: memory{started: true},
 			ops: []ctlOp{take(w1), read}},
@@ -143,6 +143,228 @@ func TestDecide(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDecideFloors(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	w1 := Want{Hold: true, TargetW: 200, Window: 0x101, Until: now.Add(time.Hour), Next: now.Add(time.Hour)}
+	w1b := Want{Hold: true, TargetW: -400, Window: 0x101, Until: now.Add(time.Hour), Next: now.Add(time.Hour)}
+	w2 := Want{Hold: true, TargetW: -400, Window: 0x102, Until: now.Add(time.Hour), Next: now.Add(time.Hour)}
+	read := ctlOp{kind: opRead}
+	failedTarget := ctlOp{kind: opTarget, value: 200, window: 0x101, targetW: 200}
+
+	tests := []struct {
+		name  string
+		rb    readback
+		w     Want
+		mem   memory
+		ops   []ctlOp
+		wake  time.Time
+		check func(m memory) string
+	}{
+		{name: "target floor", rb: readback{1, 200}, w: w1b,
+			mem:  memory{started: true, acted: w1, lastTargetWrite: now.Add(-10 * time.Second), lastWrittenTarget: 200, targetWindow: 0x101},
+			wake: now.Add(20 * time.Second)},
+		{name: "take floor", rb: readback{0, 200}, w: w1,
+			mem:  memory{started: true, acted: w1, firstTakeDone: true, lastTake: now.Add(-10 * time.Second)},
+			wake: now.Add(20 * time.Second)},
+		{name: "first take not held back", rb: readback{0, 200}, w: w1,
+			mem: memory{started: true, acted: w1},
+			ops: []ctlOp{{kind: opPoint, value: 1, window: 0x101, targetW: 200}, read},
+			check: func(m memory) string {
+				if !m.lastTake.IsZero() || m.firstTakeDone {
+					return "decide set lastTake; only the session may, after an acknowledged write"
+				}
+				return ""
+			}},
+		{name: "target write not counted by decide", rb: readback{0, 0}, w: w1,
+			mem: memory{started: true, acted: w1},
+			ops: []ctlOp{{kind: opTarget, value: 200, window: 0x101, targetW: 200}, read},
+			check: func(m memory) string {
+				if !m.lastTargetWrite.IsZero() {
+					return "decide set lastTargetWrite; only the session may, after an acknowledged write"
+				}
+				return ""
+			}},
+		{name: "release never waits", rb: readback{1, 200},
+			mem: memory{started: true, acted: w1, firstTakeDone: true, lastTake: now.Add(-time.Second), lastTargetWrite: now.Add(-time.Second)},
+			ops: []ctlOp{{kind: opPoint, value: 0, reason: telemetry.ReleasePlanChanged}, read}},
+		{name: "retry waits for retryAt, not the floor", rb: readback{0, 0}, w: w1,
+			mem: memory{started: true, acted: w1, lastTargetWrite: now.Add(-10 * time.Second), retryAt: now, failed: failedTarget, retries: 1, retrying: true},
+			ops: []ctlOp{failedTarget, read}},
+		{name: "fault holds the window", rb: readback{0, 0}, w: w1,
+			mem: memory{started: true, acted: w1, inFault: true, faultWindow: 0x101, streak: 3},
+			check: func(m memory) string {
+				if !m.inFault {
+					return "want the fault kept while the window is unchanged"
+				}
+				return ""
+			}},
+		{name: "fault releases", rb: readback{1, 200}, w: w1,
+			mem: memory{started: true, acted: w1, inFault: true, faultWindow: 0x101, releaseOwed: true, owedReason: telemetry.ReleaseFault},
+			ops: []ctlOp{{kind: opPoint, value: 0, window: 0x101, targetW: 200, reason: telemetry.ReleaseFault}, read}},
+		{name: "window change clears the fault", rb: readback{0, 0}, w: w2,
+			mem: memory{started: true, acted: w1, inFault: true, faultWindow: 0x101, streak: 3},
+			ops: []ctlOp{{kind: opTarget, value: 0xFE70, window: 0x102, targetW: -400}, read},
+			check: func(m memory) string {
+				if m.inFault || m.streak != 0 {
+					return "want the fault and streak cleared"
+				}
+				return ""
+			}},
+		{name: "device changed target: rewrite", rb: readback{1, 100}, w: w1,
+			mem: memory{started: true, acted: w1, lastWrittenTarget: 200, targetWindow: 0x101, lastTargetWrite: now.Add(-31 * time.Second)},
+			ops: []ctlOp{{kind: opTarget, value: 200, window: 0x101, targetW: 200, changed: true}, read},
+			check: func(m memory) string {
+				if m.rewrites[0x101] != 1 {
+					return "want one rewrite counted"
+				}
+				return ""
+			}},
+		{name: "device changed target: give up", rb: readback{1, 100}, w: w1,
+			mem: memory{started: true, acted: w1, lastWrittenTarget: 200, targetWindow: 0x101, rewrites: map[uint64]int{0x101: 2}},
+			ops: []ctlOp{{kind: opPoint, value: 0, window: 0x101, targetW: 200, reason: telemetry.ReleaseTargetNotHeld, changed: true}, read},
+			check: func(m memory) string {
+				if m.gaveUp != 0x101 || m.inFault {
+					return "want the window given up on, no fault"
+				}
+				return ""
+			}},
+		{name: "given up: no take", rb: readback{0, 100}, w: w1,
+			mem: memory{started: true, acted: w1, gaveUp: 0x101}},
+		{name: "fault cleared, release still owed", rb: readback{1, 200}, w: w2,
+			mem: memory{started: true, acted: w1, inFault: true, faultWindow: 0x101, releaseOwed: true, owedReason: telemetry.ReleaseFault},
+			ops: []ctlOp{{kind: opPoint, value: 0, window: 0x102, targetW: -400, reason: telemetry.ReleaseFault}, read}},
+		{name: "release retry keeps its reason", rb: readback{1, 200},
+			mem: memory{started: true, relReason: telemetry.ReleaseWindowEnded, retries: 1, retryAt: now,
+				failed: ctlOp{kind: opPoint, value: 0, reason: telemetry.ReleaseWindowEnded}, retrying: true},
+			ops: []ctlOp{{kind: opPoint, value: 0, reason: telemetry.ReleaseWindowEnded}, read}},
+		{name: "owed fault release keeps its reason after a reconnect", rb: readback{1, 200}, w: w1,
+			mem: memory{started: true, reconnected: true, acted: w1, releaseOwed: true, owedReason: telemetry.ReleaseFault},
+			ops: []ctlOp{{kind: opPoint, value: 0, window: 0x101, targetW: 200, reason: telemetry.ReleaseFault}, read}},
+		{name: "owed start-up release keeps its reason after a reconnect", rb: readback{1, -150}, w: w1,
+			mem: memory{started: true, reconnected: true, releaseOwed: true, owedReason: telemetry.ReleaseStartUp},
+			ops: []ctlOp{{kind: opPoint, value: 0, window: 0x101, targetW: 200, reason: telemetry.ReleaseStartUp}, read}},
+		{name: "target not kept during a take: rewrite", rb: readback{0, 0}, w: w1,
+			mem: memory{started: true, acted: w1, lastWrittenTarget: 200, targetWindow: 0x101, lastTargetWrite: now.Add(-31 * time.Second)},
+			ops: []ctlOp{{kind: opTarget, value: 200, window: 0x101, targetW: 200, changed: true}, read},
+			check: func(m memory) string {
+				if m.rewrites[0x101] != 1 || !m.changedNote {
+					return "want one rewrite counted and noted"
+				}
+				return ""
+			}},
+		{name: "target not kept during a take: give up", rb: readback{0, 0}, w: w1,
+			mem: memory{started: true, acted: w1, lastWrittenTarget: 200, targetWindow: 0x101, rewrites: map[uint64]int{0x101: 2}},
+			check: func(m memory) string {
+				if m.gaveUp != 0x101 || m.inFault || !m.changedNote {
+					return "want the window given up on and noted, no fault"
+				}
+				return ""
+			}},
+		{name: "device changed target: rewrite floored", rb: readback{1, 100}, w: w1,
+			mem:  memory{started: true, acted: w1, lastWrittenTarget: 200, targetWindow: 0x101, lastTargetWrite: now.Add(-10 * time.Second)},
+			wake: now.Add(20 * time.Second),
+			check: func(m memory) string {
+				if m.rewrites[0x101] != 0 {
+					return "want no rewrite counted while held back"
+				}
+				return ""
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := tt.mem
+			ops, wake := decide(tt.rb, tt.w, &m, now)
+			if !slices.Equal(ops, tt.ops) {
+				t.Errorf("ops = %+v, want %+v", ops, tt.ops)
+			}
+			if !tt.wake.IsZero() && !wake.Equal(tt.wake) {
+				t.Errorf("wake = now%+v, want now%+v", wake.Sub(now), tt.wake.Sub(now))
+			}
+			if tt.check != nil {
+				if msg := tt.check(m); msg != "" {
+					t.Errorf("memory after: %s (%+v)", msg, m)
+				}
+			}
+		})
+	}
+}
+
+func TestMemoryFailure(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	beat := ctlOp{kind: opHeartbeat, value: 1, window: 0x101, targetW: 200}
+	release := ctlOp{kind: opPoint, value: 0, window: 0x101, targetW: 200}
+	m := memory{}
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second} {
+		if m.failure(beat, now, true, false, "refused") {
+			t.Fatalf("failure %d entered the fault", i+1)
+		}
+		if got := m.retryAt.Sub(now); got != want {
+			t.Errorf("failure %d: retry in %v, want %v", i+1, got, want)
+		}
+	}
+	if !m.failure(beat, now, true, false, "refused") {
+		t.Fatal("third failure did not enter the fault")
+	}
+	if !m.inFault || m.faultWindow != 0x101 || m.faultErr != "refused" || !m.releaseOwed || m.owedReason != telemetry.ReleaseFault {
+		t.Errorf("after the fault: %+v, want fault for 0x101 owing a fault release", m)
+	}
+	if m.failure(release, now, true, true, "refused") {
+		t.Error("a failure in fault entered a second fault")
+	}
+	if got := m.retryAt.Sub(now); got != 5*time.Second || m.streak != 4 {
+		t.Errorf("release failure: retry in %v, streak %d; want 5 s and 4", got, m.streak)
+	}
+	m.failure(ctlOp{kind: opPoint, value: 1, window: 0x101, targetW: 200}, now, false, false, "EOF")
+	if m.streak != 5 || m.failed != release {
+		t.Errorf("lost write: streak %d, failed %+v; want 5 and the release still owed its retry", m.streak, m.failed)
+	}
+}
+
+func TestMemoryFailureForced(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	m := memory{}
+	if !m.failure(ctlOp{kind: opPoint, value: 1, window: 0x101, targetW: 200}, now, true, true, "dropped") {
+		t.Fatal("a forced failure did not enter the fault")
+	}
+	if !m.inFault || m.faultWindow != 0x101 || m.streak != 1 {
+		t.Errorf("after a forced fault: %+v", m)
+	}
+}
+
+func TestMemoryHeartbeatAck(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	beat := ctlOp{kind: opHeartbeat, value: 1, window: 0x101, targetW: 200}
+	take := ctlOp{kind: opPoint, value: 1, window: 0x101, targetW: 200}
+
+	m := memory{}
+	m.failure(beat, now, true, false, "refused")
+	m.heartbeatAck()
+	if m.streak != 0 || m.failed != (ctlOp{}) {
+		t.Errorf("heartbeat failure then ack: streak %d, failed %+v; want reset", m.streak, m.failed)
+	}
+
+	m = memory{}
+	m.failure(take, now, true, false, "will not stick")
+	m.failure(beat, now, true, false, "refused")
+	m.heartbeatAck()
+	if m.streak != 2 {
+		t.Errorf("control point failure, heartbeat failure, ack: streak %d, want 2 (an ack resets only heartbeat failures)", m.streak)
+	}
+	m.succeeded()
+	if m.streak != 0 {
+		t.Errorf("after a verified write: streak %d, want 0", m.streak)
+	}
+}
+
+func TestRetryDelay(t *testing.T) {
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}
+	for i, d := range want {
+		if got := retryDelay(i + 1); got != d {
+			t.Errorf("retryDelay(%d) = %v, want %v", i+1, got, d)
+		}
 	}
 }
 

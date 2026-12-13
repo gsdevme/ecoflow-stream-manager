@@ -16,9 +16,11 @@ import (
 // With control on and a connection that can write, it also holds the
 // control queue, taken before every tier queue, the connection's
 // [RegisterWriter], the control timer and the controller's Changed channel,
-// and whether a control read is owed after an exception. With control off,
-// or a connection that cannot write, the channels are nil and never fire,
-// and the control queue stays empty.
+// whether a control read is owed after an exception, the control point as
+// the last control read or acknowledged point write on this connection left
+// it (unknown until the first), and whether the connection was lost. With
+// control off, or a connection that cannot write, the channels are nil and
+// never fire, and the control queue stays empty.
 type session struct {
 	p             *Poller
 	conn          Conn
@@ -28,12 +30,15 @@ type session struct {
 	identityRetry []stream.PollBlock
 	lastEnd       time.Time
 
-	ctl     []ctlOp
-	writer  RegisterWriter
-	ctlT    *time.Timer
-	ctlC    <-chan time.Time
-	changed <-chan struct{}
-	reread  bool
+	ctl        []ctlOp
+	writer     RegisterWriter
+	ctlT       *time.Timer
+	ctlC       <-chan time.Time
+	changed    <-chan struct{}
+	reread     bool
+	point      uint16
+	pointKnown bool
+	lost       bool
 }
 
 // session polls conn until the connection is lost or ctx ends, and closes it
@@ -45,6 +50,11 @@ type session struct {
 // their periods afresh. The pace applies to every request, reads and writes
 // alike, and carries over from the previous connection through p.lastEnd,
 // so the first request after a reconnect is paced too.
+//
+// With control on, requests run under [context.WithoutCancel], so the one
+// in flight when ctx ends completes and is recorded; the loop then sees ctx
+// and, before the connection closes, [session.shutdownRelease] releases the
+// control point, exempt from the pace.
 func (p *Poller) session(ctx context.Context, conn Conn) {
 	defer func() { _ = conn.Close() }()
 	fastT := time.NewTicker(p.fast)
@@ -56,6 +66,7 @@ func (p *Poller) session(ctx context.Context, conn Conn) {
 	defer func() { p.lastEnd = s.lastEnd }()
 	s.startControl()
 	defer s.stopControl()
+	defer s.shutdownRelease(ctx)
 	now := time.Now()
 	for i := range s.queue {
 		s.queue[i] = p.byTier[i]
@@ -182,16 +193,23 @@ func (s *session) onTick(tier stream.Tier) {
 }
 
 // read reads block b and records the outcome. It reports false when the
-// session must end: ctx ended (nothing counted) or the connection was lost.
-// A Modbus exception keeps the connection; a failed identity block then
-// waits for a retry on the next fast tick.
+// session must end: with control off, ctx ended (nothing counted); or the
+// connection was lost. With control on the request runs under
+// [context.WithoutCancel] and its outcome is recorded even if ctx ended
+// meanwhile; the loop checks ctx after it. A Modbus exception keeps the
+// connection; a failed identity block then waits for a retry on the next
+// fast tick.
 func (s *session) read(ctx context.Context, b stream.PollBlock) bool {
 	p := s.p
 	ti := index(b.Tier)
+	reqCtx := ctx
+	if s.writer != nil {
+		reqCtx = context.WithoutCancel(ctx)
+	}
 	start := time.Now()
-	words, err := s.conn.ReadHolding(ctx, b.Span.Start, b.Span.Count)
+	words, err := s.conn.ReadHolding(reqCtx, b.Span.Start, b.Span.Count)
 	s.lastEnd = time.Now()
-	if ctx.Err() != nil {
+	if s.writer == nil && ctx.Err() != nil {
 		return false
 	}
 	_, exception := stream.ExceptionCode(err)
@@ -259,8 +277,10 @@ func (s *session) passDone(i int) {
 // list are cleared. A tier block that was lost is still the head of its
 // tier's queue, so its tier counts as in progress; a control request's
 // block heads no tier queue, and only the tiers with blocks pending count.
+// A lost connection has nothing to release at shutdown.
 func (s *session) lose(b stream.PollBlock, err error) {
 	p := s.p
+	s.lost = true
 	p.table.Fail(b.Span, err.Error())
 	for i := range s.queue {
 		if len(s.queue[i]) > 0 {
