@@ -18,7 +18,7 @@ Per-entity discovery topic:
 ```
 
 - `discovery_prefix` — default `homeassistant`.
-- `component` — `sensor`, `binary_sensor`, `number`, `select`, `switch`, etc.
+- `component` — `sensor`, `binary_sensor`, `number`, `select`, `switch`, `button`, etc.
 - We use `<discovery_prefix>/<component>/<device_id>_<key>/config`
   (object_id only form), where `<device_id>` is the first 12 lower-case hex
   characters of `sha256(serial)`. The serial number, full or masked, never
@@ -105,7 +105,7 @@ Two retained availability topics, both `online` / `offline`:
 - A bridge-health entity (`device_connected`, `last_update`) uses the bridge
   topic only (`availability_topic: ~/availability` with the two payloads),
   so it stays available, and can say the device is unreachable, while the
-  device topic is `offline`.
+  device topic is `offline`. Daemon-side entities (below) do the same.
 
 ## device_class / state_class cheatsheet
 
@@ -138,6 +138,49 @@ Two retained availability topics, both `online` / `offline`:
   guard: read the current value and skip the write when it already matches.
 - `entity_category: diagnostic` demotes non-primary entities (e.g. battery
   SOH, last-updated) out of the main area.
+
+## Daemon-side entities: a second state topic
+
+Entities that describe the daemon rather than the device's readings (here
+the device-control entities) read their own retained JSON document, not the
+state document: `state_topic: ~/plan` with a per-entity `value_template`
+(`{{ value_json.control.state }}`). They use bridge availability only, like
+bridge-health entities. Render a missing value as `None` (unknown) in the
+template, never a substituted 0 when 0 is a real value (a 0 W target):
+`{% if value_json.active %}{{ … }}{% else %}None{% endif %}`.
+
+## enum sensors
+
+`device_class: enum` with `options: [...]`, the full list of states the
+template can render. No `state_class` and no unit. A template that renders
+`None` is unknown, not an invalid option. Keep the option strings
+snake_case so they work in templates and automations.
+
+## JSON attributes
+
+`json_attributes_topic` (a topic, `~` works) plus `json_attributes_template`,
+which must render a JSON **object**:
+`{{ {'windows': value_json.windows, 'revision': value_json.revision} | tojson }}`.
+Each top-level key becomes an entity attribute. Use it for structured detail
+(a list, a timestamp beside an enum) that does not fit one state, which is
+capped at 255 characters.
+
+## button
+
+`component: button` takes `command_topic` and `payload_press` (default
+`PRESS`), with `qos` and `retain` (keep `retain: false` for a command, or
+the broker replays it). It has **no** `state_topic` or `value_template`;
+availability and the device block work as for any entity. Example:
+`command_topic: ~/plan/set`, `payload_press: {"windows":[]}`, `qos: 1`.
+
+## Removing entities
+
+Publish an **empty retained payload** on an entity's discovery topic to
+delete it; HA removes the entity and the broker drops the retained config.
+Do the same on any retained state topic that only those entities read, so
+no stale document stays on the broker. Removal is how a feature that can be
+switched off cleans up after itself: publish the configs while it is on and
+the empty payloads while it is off.
 
 ## Common abbreviations (optional, compact payloads)
 

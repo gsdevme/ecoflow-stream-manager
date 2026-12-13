@@ -1,0 +1,29 @@
+{
+  "availability_topic": "~/availability",
+  "default_entity_id": "sensor.ecoflow_stream_control_state",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "device_class": "enum",
+  "name": "Control state",
+  "object_id": "ecoflow_stream_control_state",
+  "options": [
+    "off",
+    "idle",
+    "holding",
+    "releasing",
+    "fault"
+  ],
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "state_topic": "~/plan",
+  "unique_id": "0123456789ab_control_state",
+  "value_template": "{{ value_json.control.state }}",
+  "~": "ecoflow-stream/0123456789ab"
+}

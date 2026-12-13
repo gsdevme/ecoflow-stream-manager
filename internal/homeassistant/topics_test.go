@@ -24,6 +24,8 @@ func TestTopics(t *testing.T) {
 		{c.StateTopic(), "home/ecoflow/0123456789ab/state"},
 		{c.AvailabilityTopic(), "home/ecoflow/0123456789ab/availability"},
 		{c.DeviceAvailabilityTopic(), "home/ecoflow/0123456789ab/device"},
+		{testConfig.PlanTopic(), "ecoflow-stream/0123456789ab/plan"},
+		{testConfig.PlanCommandTopic(), "ecoflow-stream/0123456789ab/plan/set"},
 		{c.DiscoveryTopic(Sensor, "battery_power"), "ha/sensor/0123456789ab_battery_power/config"},
 	} {
 		if tc.got != tc.want {

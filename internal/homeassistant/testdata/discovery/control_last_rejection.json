@@ -1,0 +1,22 @@
+{
+  "availability_topic": "~/availability",
+  "default_entity_id": "sensor.ecoflow_stream_control_last_rejection",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "entity_category": "diagnostic",
+  "name": "Control last rejection",
+  "object_id": "ecoflow_stream_control_last_rejection",
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "state_topic": "~/plan",
+  "unique_id": "0123456789ab_control_last_rejection",
+  "value_template": "{{ value_json.rejected.reason if value_json.rejected else None }}",
+  "~": "ecoflow-stream/0123456789ab"
+}

@@ -23,6 +23,8 @@ With `MQTT_TOPIC_PREFIX` (default `ecoflow-stream`), `HA_DISCOVERY_PREFIX`
 | `<prefix>/<id>/state` | the state document (JSON) | yes |
 | `<prefix>/<id>/availability` | bridge availability: `online` / `offline`; also the Last Will | yes |
 | `<prefix>/<id>/device` | device availability: `online` / `offline` | yes |
+| `<prefix>/<id>/plan` | the plan state document (JSON), with control on only; see [Control entities](#control-entities) | yes |
+| `<prefix>/<id>/plan/set` | plan commands from Home Assistant, with control on only; the `control_cancel` button presses it | no |
 | `<discovery>/<component>/<id>_<key>/config` | one discovery config per entity | yes |
 
 Every publish is QoS 1 and retained. The bridge subscribes to nothing.
@@ -244,6 +246,103 @@ A bridge-health entity,
   "~": "ecoflow-stream/0123456789ab"
 }
 ```
+
+## Control entities
+
+With control on (`Config.Control`), `BuildDiscovery` appends the configs of
+a second table, `homeassistant.ControlEntities()`, after the 38 above: 46
+configs in all. With control off it returns the 38 unchanged. The eight
+control entities describe the daemon, not the device's readings, so every
+one uses bridge availability only (`availability_topic: ~/availability`
+with `payload_available` and `payload_not_available`), as the bridge-health
+entities do. All are enabled by default.
+
+| Key | Comp | Name | Class | Cat | Value / config |
+|---|---|---|---|---|---|
+| `control_state` | sensor | Control state | `enum`, options `off`, `idle`, `holding`, `releasing`, `fault` | — | `{{ value_json.control.state }}` |
+| `control_mode` | sensor | Control mode | `enum`, options `none`, `charge`, `discharge` | — | `{{ value_json.active.mode if value_json.active else 'none' }}` |
+| `control_power` | sensor | Control power | `power`, `measurement`, `W`, precision 0 | — | `{% if value_json.active %}{{ value_json.active.power if value_json.active.mode == 'charge' else -value_json.active.power }}{% else %}None{% endif %}` |
+| `control_until` | sensor | Control until | `timestamp` | — | `{{ value_json.active.until if value_json.active else None }}` |
+| `control_plan` | sensor | Control plan | — | — | `{{ value_json.windows \| count }}`, with `json_attributes_topic: ~/plan` and `json_attributes_template: {{ {'windows': value_json.windows, 'revision': value_json.revision, 'accepted_at': value_json.accepted_at, 'source': value_json.source} \| tojson }}` |
+| `control_last_rejection` | sensor | Control last rejection | — | `diagnostic` | `{{ value_json.rejected.reason if value_json.rejected else None }}` |
+| `control_last_release` | sensor | Last release | `enum`, options from `telemetry.ReleaseReasons()`: `window_ended`, `plan_changed`, `start_up`, `stale_override`, `fault`, `target_not_held`, `shutdown` | `diagnostic` | `{{ value_json.control.last_release_reason if value_json.control.last_release_reason else None }}`, with `json_attributes_topic: ~/plan` and `json_attributes_template: {{ {'at': value_json.control.last_release_at} \| tojson }}` |
+| `control_cancel` | button | Cancel plan | — | — | `command_topic: ~/plan/set`, `payload_press: {"windows":[]}`, `qos: 1`, `retain: false` |
+
+Every control config carries `~`, `name`, `unique_id` (`<id>_<key>`),
+`object_id`, `default_entity_id` (`sensor.…` or `button.…`), the shared
+device block, the bridge availability keys and the row's non-empty class
+keys. A control sensor carries `state_topic: ~/plan` and its own
+`value_template`, plus `options` for an enum and the JSON attribute keys
+where the table lists them; only `control_power` carries
+`suggested_display_precision`. The button carries `command_topic`,
+`payload_press`, `qos` and `retain`, and neither `state_topic` nor
+`value_template`. Discovery topics are
+`<discovery>/sensor/<id>_control_*/config` and
+`<discovery>/button/<id>_control_cancel/config`.
+
+`control_power` is signed like `battery_power` (+ charge / − discharge) and
+renders `None` (unknown) when no window is active, never a substituted 0: a
+0 W window is a real target and stays distinguishable. `control_until` and
+`control_last_release` are unknown in the same way while there is no active
+window or no release yet. The `control_last_release` options are the one
+list in `internal/telemetry`, so the enum and the reasons the poller records
+cannot drift apart.
+
+The package never sees the plan: it knows only `Config.PlanTopic()`
+(`<base>/plan`, the document the sensors read) and `Config.PlanCommandTopic()`
+(`<base>/plan/set`, the topic the button presses) and the names of the
+document's fields.
+
+`control_state`, `homeassistant/sensor/0123456789ab_control_state/config`:
+
+```json
+{
+  "~": "ecoflow-stream/0123456789ab",
+  "availability_topic": "~/availability",
+  "default_entity_id": "sensor.ecoflow_stream_control_state",
+  "device": {"identifiers": ["0123456789ab"], "manufacturer": "EcoFlow", "model": "STREAM AC 5000", "name": "EcoFlow STREAM", "sw_version": "1.1.7.34"},
+  "device_class": "enum",
+  "name": "Control state",
+  "object_id": "ecoflow_stream_control_state",
+  "options": ["off", "idle", "holding", "releasing", "fault"],
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "state_topic": "~/plan",
+  "unique_id": "0123456789ab_control_state",
+  "value_template": "{{ value_json.control.state }}"
+}
+```
+
+`control_cancel`, `homeassistant/button/0123456789ab_control_cancel/config`:
+
+```json
+{
+  "~": "ecoflow-stream/0123456789ab",
+  "availability_topic": "~/availability",
+  "command_topic": "~/plan/set",
+  "default_entity_id": "button.ecoflow_stream_control_cancel",
+  "device": {"identifiers": ["0123456789ab"], "manufacturer": "EcoFlow", "model": "STREAM AC 5000", "name": "EcoFlow STREAM", "sw_version": "1.1.7.34"},
+  "name": "Cancel plan",
+  "object_id": "ecoflow_stream_control_cancel",
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "payload_press": "{\"windows\":[]}",
+  "qos": 1,
+  "retain": false,
+  "unique_id": "0123456789ab_control_cancel"
+}
+```
+
+The published payloads put `~` last, in `encoding/json`'s sorted key order;
+`internal/homeassistant/testdata/discovery/` holds these two and
+`control_plan` and `control_last_release` as golden files in that order.
+
+**Removal when control is off.** `Config.BuildControlRemoval()` returns
+nine messages: an empty payload on each of the eight control discovery
+topics, in table order, then an empty payload on `<base>/plan`. Published
+retained, they delete the control entities from Home Assistant and clear
+the retained plan document from the broker, so turning control off leaves
+nothing behind.
 
 ## State document
 
