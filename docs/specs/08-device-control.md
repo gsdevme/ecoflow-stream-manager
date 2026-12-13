@@ -62,7 +62,9 @@ QoS 1, not retained:
 | `until` | string, required | RFC 3339 with an offset. |
 
 The payload is at most 16384 bytes; a larger one is rejected before it is
-decoded.
+decoded. One larger than the MQTT client's advertised 64 KiB Maximum Packet
+Size is dropped by the broker and never reaches the daemon, so it is
+neither rejected nor logged.
 
 - A plan is accepted or rejected whole. An accepted plan replaces the current
   one whole; a rejected plan leaves the current plan running and is recorded,

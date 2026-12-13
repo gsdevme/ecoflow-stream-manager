@@ -1,6 +1,6 @@
 // The TestBroker… tests run the client against a real MQTT broker, which
-// is the only way to observe the Last Will, a reconnect and retained
-// delivery. They skip unless MQTT_TEST_BROKER_URL names a throwaway broker
+// is the only way to observe the Last Will, a reconnect, retained delivery
+// and real SUBACKs. They skip unless MQTT_TEST_BROKER_URL names a throwaway broker
 // on loopback (make test-mqtt; the CI mqtt job runs Mosquitto). Each test
 // uses its own topics under ecoflow-stream-test/<id>/ and clears what it
 // retained, so runs against the same broker stay independent.
@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,5 +332,180 @@ func TestBrokerHookRunsAgainAfterReconnect(t *testing.T) {
 	}
 	if !c.Connected() {
 		t.Error("Connected false after the reconnect")
+	}
+}
+
+// inbound is a subscribing client under test and what it received.
+type inbound struct {
+	c *Client
+	// msgs receives every message the client's handlers are given.
+	msgs chan Message
+	// subscribed receives every OnSubscribed value, and connectedAtReport
+	// what Connected read inside that call.
+	subscribed        chan bool
+	connectedAtReport chan bool
+}
+
+// subscribeClient builds a Client with clientID, a Will under base and one
+// subscription per topic at retainHandling, connects it under t.Context()
+// and waits up to 10 s for Connected, which with subscriptions follows the
+// subscribe step. It disconnects the client at cleanup.
+func subscribeClient(t *testing.T, broker, clientID, base string, retainHandling byte, topics ...string) *inbound {
+	t.Helper()
+	in := &inbound{msgs: make(chan Message, 16), subscribed: make(chan bool, 8), connectedAtReport: make(chan bool, 8)}
+	deliver := func(m Message) {
+		select {
+		case in.msgs <- m:
+		default:
+		}
+	}
+	var subs []Subscription
+	for _, topic := range topics {
+		subs = append(subs, Subscription{Topic: topic, RetainHandling: retainHandling, Handle: deliver})
+	}
+	var self atomic.Pointer[Client]
+	c, err := New(Options{
+		BrokerURL: broker, ClientID: clientID, WillTopic: base + "/availability",
+		Log: slog.New(slog.DiscardHandler), Subscriptions: subs,
+		OnSubscribed: func(ok bool) {
+			in.connectedAtReport <- self.Load().Connected()
+			in.subscribed <- ok
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.Store(c)
+	in.c = c
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.Disconnect(ctx)
+	})
+	if err := c.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitConnected(t, c)
+	return in
+}
+
+// sendFrom publishes payload to topic from a fresh connection with
+// clientID, retained or not, and disconnects it, failing the test unless
+// the broker acknowledges within 5 s.
+func sendFrom(t *testing.T, broker, clientID, topic, payload string, retain bool) {
+	t.Helper()
+	cm, err := dial(broker, clientID, nil)
+	if err != nil {
+		t.Fatalf("sending client not connected: %v", err)
+	}
+	defer disconnect(cm)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := cm.Publish(ctx, &paho.Publish{QoS: 1, Topic: topic, Payload: []byte(payload), Retain: retain}); err != nil {
+		t.Fatalf("publish %s: %v", topic, err)
+	}
+}
+
+// expectMessage waits up to within for a message with payload on ch,
+// skipping others, and returns it; it fails the test if none arrives.
+func expectMessage(t *testing.T, ch <-chan Message, payload string, within time.Duration) Message {
+	t.Helper()
+	timeout := time.After(within)
+	for {
+		select {
+		case m := <-ch:
+			if string(m.Payload) == payload {
+				return m
+			}
+		case <-timeout:
+			t.Fatalf("did not receive %q within %v", payload, within)
+		}
+	}
+}
+
+// expectGranted waits up to within for an OnSubscribed report and fails
+// the test unless it is true.
+func expectGranted(t *testing.T, in *inbound, within time.Duration) {
+	t.Helper()
+	select {
+	case ok := <-in.subscribed:
+		if !ok {
+			t.Fatal("OnSubscribed(false), want true")
+		}
+	case <-time.After(within):
+		t.Fatalf("OnSubscribed not called within %v", within)
+	}
+}
+
+func TestBrokerSubscribeReceives(t *testing.T) {
+	broker := brokerURL(t)
+	id := testID(t)
+	base := "ecoflow-stream-test/" + id
+	clearRetained(t, broker, base+"/availability")
+	in := subscribeClient(t, broker, id, base, 0, base+"/in")
+	sendFrom(t, broker, testID(t), base+"/in", "live", false)
+	if m := expectMessage(t, in.msgs, "live", 5*time.Second); m.Retained || m.Topic != base+"/in" {
+		t.Errorf("message = {%q retained %v}, want {%s/in retained false}", m.Topic, m.Retained, base)
+	}
+}
+
+func TestBrokerRetainedDeliveredOnSubscribe(t *testing.T) {
+	broker := brokerURL(t)
+	id := testID(t)
+	base := "ecoflow-stream-test/" + id
+	clearRetained(t, broker, base+"/plan", base+"/availability")
+	sendFrom(t, broker, id, base+"/plan", `{"revision":1}`, true)
+	in := subscribeClient(t, broker, id, base, 0, base+"/plan")
+	if m := expectMessage(t, in.msgs, `{"revision":1}`, 5*time.Second); !m.Retained {
+		t.Error("retained plan delivered with Retained false")
+	}
+}
+
+func TestBrokerRetainHandling2SkipsRetained(t *testing.T) {
+	broker := brokerURL(t)
+	id := testID(t)
+	base := "ecoflow-stream-test/" + id
+	clearRetained(t, broker, base+"/plan/set", base+"/availability")
+	sendFrom(t, broker, testID(t), base+"/plan/set", "stale", true)
+	in := subscribeClient(t, broker, id, base, 2, base+"/plan/set")
+	timeout := time.After(2 * time.Second)
+wait:
+	for {
+		select {
+		case m := <-in.msgs:
+			t.Fatalf("received %q on subscribe with retain handling 2", m.Payload)
+		case <-timeout:
+			break wait
+		}
+	}
+	sendFrom(t, broker, testID(t), base+"/plan/set", "fresh", false)
+	expectMessage(t, in.msgs, "fresh", 5*time.Second)
+}
+
+func TestBrokerResubscribesAfterReconnect(t *testing.T) {
+	broker := brokerURL(t)
+	id := testID(t)
+	base := "ecoflow-stream-test/" + id
+	clearRetained(t, broker, base+"/availability")
+	in := subscribeClient(t, broker, id, base, 0, base+"/in")
+	expectGranted(t, in, 5*time.Second)
+	in.c.cm.Load().TerminateConnectionForTest()
+	expectGranted(t, in, 15*time.Second)
+	sendFrom(t, broker, testID(t), base+"/in", "after reconnect", false)
+	expectMessage(t, in.msgs, "after reconnect", 5*time.Second)
+}
+
+func TestBrokerSubscribedBeforeConnected(t *testing.T) {
+	broker := brokerURL(t)
+	id := testID(t)
+	base := "ecoflow-stream-test/" + id
+	clearRetained(t, broker, base+"/availability")
+	in := subscribeClient(t, broker, id, base, 0, base+"/in")
+	expectGranted(t, in, 5*time.Second)
+	if <-in.connectedAtReport {
+		t.Error("Connected true inside OnSubscribed, want false until the subscribe step has finished")
+	}
+	if !in.c.Connected() {
+		t.Error("Connected false after the subscribe step")
 	}
 }

@@ -453,7 +453,11 @@ bridge availability topic, with no Will delay: when the connection drops
 without a DISCONNECT the broker publishes it at once, so even a short blip
 shows every entity unavailable until the reconnect's republish pass
 publishes `online` again. (With session expiry 0 a Will delay would have no
-effect anyway, since the broker sends the Will when the session ends.)
+effect anyway, since the broker sends the Will when the session ends.) The
+CONNECT advertises a Maximum Packet Size of 64 KiB (65536 bytes), so the
+broker drops a larger inbound publish instead of sending it and the client
+never reads one whole; smaller limits, such as the plan command's 16384
+bytes, are checked on what arrives.
 
 **The connection manager outlives `serve`'s context.** `autopaho` derives
 its internal context from the one `NewConnection` is given, and cancelling
@@ -464,12 +468,14 @@ only `Disconnect` ends the manager. `Connect` does not wait for the broker:
 a broker that is down is retried by `autopaho` in the background, forever,
 since `OnConnectionDown` always returns true, and the daemon keeps polling
 and serving. `Connected` reports the connection as the up and down callbacks
-last set it, and false once `Disconnect` has told the manager to stop.
+last set it, and false once `Disconnect` has told the manager to stop; with
+subscriptions it turns true only after the subscribe step (below).
 
 **Connection-up hooks.** On every connection and reconnection
 `OnConnectionUp` starts the hook (the service's republish pass) in a
 goroutine, tracked by a wait group, under a hook context, and only while the
-client is not closing. `StopHooks(ctx)` marks the client closing, cancels
+client is not closing. With subscriptions that goroutine first runs the
+subscribe step and then the hook. `StopHooks(ctx)` marks the client closing, cancels
 the hook context and waits for running hooks, bounded by `ctx`; it is
 idempotent. `Disconnect` calls it before ending the manager with a normal
 DISCONNECT, so no pass can publish `online` after teardown's `offline`,
@@ -477,8 +483,58 @@ then sets `Connected` false, since `autopaho` does not call
 `OnConnectionDown` when it is told to stop.
 
 **Publishing.** Every publish is QoS 1 and waits for the broker's
-acknowledgement or the end of its context. The client subscribes to
-nothing and sets no inbound message handler.
+acknowledgement or the end of its context.
+
+**Subscriptions.** `Options.Subscriptions` lists the topics to subscribe to,
+each with its MQTT 5 retain handling (0 sends retained messages on
+subscribe, 2 never does) and a handler. With none, the client subscribes to
+nothing and installs no inbound message handler, as before. With some:
+
+- Session expiry 0 drops subscriptions with the connection, so every
+  connection subscribes again. Its connection-up goroutine sends one
+  SUBSCRIBE for every subscription, QoS 1, `NoLocal` off, bounded by 5 s
+  under the hook context, and checks every SUBACK reason code: any code of
+  0x80 or above, on any topic, is logged as `mqtt subscribe refused` and
+  makes the whole subscribe a failure, as does a SUBSCRIBE with no SUBACK
+  within 5 s or one that fails outright (`mqtt subscribe failed`). paho
+  returns the SUBACK together with an error when it carries a refusal, so
+  the codes are read whenever a SUBACK came back.
+- The outcome goes to `OnSubscribed(granted)`; only then does `Connected`
+  turn true and the hook (the republish pass) run. After a failure the
+  client sends the SUBSCRIBE again every 5 minutes, reporting each outcome,
+  until one is granted, the connection ends or `StopHooks` cancels the hook
+  context; the wait between tries ends as soon as either of the last two
+  happens, so the goroutine of a lost connection exits at once.
+- `OnConnectionDown`, when set, runs each time an established connection
+  is lost, after `Connected` has turned false and the connection's
+  generation has ended, and never alongside `OnSubscribed`, so it follows
+  any report of the connection it ends. It must not block, and it does not
+  run on `Disconnect`. The bridge uses it to stop the plan's recovery grace
+  while offline.
+- **`Connected` turns true only after the subscribe step**, granted, refused
+  or timed out, and only if that connection is still the current one: each
+  connection-up and connection-down starts a new generation, and a subscribe
+  step whose generation has ended neither marks the client connected, nor
+  runs the hook, nor calls `OnSubscribed`. The reason is bridge `online`:
+  the service publishes it on the first tick that sees `Connected`, and
+  Home Assistant reacts to it by re-sending what the daemon subscribes to; a
+  tick between the CONNACK and the SUBACK would publish `online` before the
+  daemon could receive the answer. A refused subscribe still ends with
+  `Connected` true, so the readings keep publishing; only the subscribed
+  input is unavailable. Without subscriptions `Connected` turns true on
+  connect, before the hook, as before.
+- **`NoLocal` stays off.** A restarted daemon reconnects with the same
+  client ID, and whether a broker applies `NoLocal` to the retained messages
+  it sends on subscribe varies; it could suppress the very retained message
+  a subscriber needs to read back. Callers ignore their own live publishes
+  echoed back instead.
+
+**Inbound messages.** `New` installs one `OnPublishReceived` handler when
+there are subscriptions; `autopaho` copies the configuration for each
+connection, so it survives reconnects. It runs on paho's routing goroutine:
+it copies the topic, the payload and the retain flag into a `Message`, hands
+it to the subscription with exactly that topic (messages on any other topic
+go nowhere), and returns. Handlers must not block or publish.
 
 **Broker URL.** A URL with no port gets its scheme's default: 1883 for
 `mqtt` and `tcp`, 8883 for `mqtts`, `ssl` and `tls`, 80 for `ws`, 443 for
@@ -519,6 +575,8 @@ password is never logged.
 | `mqtt connected` | Info | the connection comes up |
 | `mqtt connection lost` | Warn | an established connection drops |
 | `mqtt connection attempt failed` (`err`) | Warn, then Debug | Warn on the first failed attempt of an outage and every 5 minutes after; Debug for the attempts between |
+| `mqtt subscribe refused` (`topic`, `reason_code`) | Warn | a SUBACK reason code of 0x80 or above, one line per refused topic |
+| `mqtt subscribe failed` (`err`) | Warn | a SUBSCRIBE that got no SUBACK: timed out after 5 s or failed outright (not logged when `StopHooks` cut it short) |
 
 ## Configuration
 
@@ -613,8 +671,8 @@ bridge `offline` into the same publisher, so tests see them.
 The unit and end-to-end tests need no broker: `internal/homeassistant` is
 pure, the service is tested against `Recording` and hand-written fakes, and
 the e2e suite runs mock-mode `serve` with `Hooks.MQTTPublisher` set to a
-`Recording`. What only a real broker can show (the Last Will, a reconnect
-and retained delivery) is covered by the `TestBroker…` tests in
+`Recording`. What only a real broker can show (the Last Will, a reconnect,
+retained delivery and real SUBACKs) is covered by the `TestBroker…` tests in
 `internal/mqtt/integration_test.go`.
 
 They run only when `MQTT_TEST_BROKER_URL` is set, and fail at once when its
@@ -649,6 +707,11 @@ a step fails.
 | `TestBrokerNoWillAfterDisconnect` | after `Disconnect` the retained `online` stands and no `offline` follows |
 | `TestBrokerConnectContextCancelDoesNotDisconnect` | cancelling the context given to `Connect` neither disconnects nor sends the Will; publishing still works |
 | `TestBrokerHookRunsAgainAfterReconnect` | the connection-up hook runs again after the connection is re-established |
+| `TestBrokerSubscribeReceives` | a subscribed client receives a live message another connection publishes, with `Retained` false |
+| `TestBrokerRetainedDeliveredOnSubscribe` | a message retained earlier by a connection with the same client ID is delivered on subscribe with retain handling 0 and `NoLocal` off, with `Retained` true |
+| `TestBrokerRetainHandling2SkipsRetained` | with retain handling 2 a retained message is not delivered on subscribe (nothing within 2 s), and a later live publish is |
+| `TestBrokerResubscribesAfterReconnect` | after a dropped connection the client subscribes again (`OnSubscribed(true)`) and receives a live message published after it |
+| `TestBrokerSubscribedBeforeConnected` | inside `OnSubscribed` `Connected` still reads false, and it reads true once the subscribe step has finished |
 
 A test cannot restart the broker container, so a dropped connection
 (`ConnectionManager.TerminateConnectionForTest`, which closes the socket
