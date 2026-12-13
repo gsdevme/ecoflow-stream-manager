@@ -2,15 +2,15 @@
 
 ## What this is
 
-`ecoflow-stream-manager` is a Go 1.27 daemon that bridges an EcoFlow
-STREAM system to MQTT with Home Assistant autodiscovery. Today it reads the
-device only: `capture` confirms the register map, and a read-only `serve`
-polls the device, builds typed telemetry and serves a status page and health
-endpoints, and, when `MQTT_BROKER_URL` is set in live mode, also publishes to
-MQTT with Home Assistant discovery (`docs/specs/07-mqtt-home-assistant.md`);
-a container image of `serve` is published to GHCR on each release
-(`docs/specs/06-container.md`). Control is not built yet
-(`docs/specs/00-overview.md`).
+`ecoflow-stream-manager` is a Go 1.27 daemon that bridges an EcoFlow STREAM
+system to MQTT with Home Assistant autodiscovery. `capture` confirms the
+register map, and `serve` polls the device, builds typed telemetry and
+serves a status page and health endpoints, and, when `MQTT_BROKER_URL` is
+set in live mode, also publishes to MQTT with Home Assistant discovery
+(`docs/specs/07-mqtt-home-assistant.md`); with `CONTROL_ENABLED=true`,
+`serve` also applies timed control windows from Home Assistant
+(`docs/specs/08-device-control.md`); a container image of `serve` is
+published to GHCR on each release (`docs/specs/06-container.md`).
 Supported device: the Stream AC 5000, over local Modbus TCP, never the cloud.
 The reference implementation for structure and conventions is
 `../solis-inverter-manager` (`gsdevme/solis-inverter-manager`); copy nothing
@@ -113,4 +113,7 @@ same command (either one alone is refused); only the owner runs it.
 - The register map is documented in `internal/stream/table.go` and
   `docs/specs/01-register-map.md` (94 registers from EcoFlow's documentation).
   Each register carries a status; no register is trusted until the owner's
-  capture from the real device has confirmed it.
+  capture from the real device has confirmed it. A write-only register
+  (`heartbeat`) cannot be confirmed by a capture; it is relied on only on the
+  evidence of the owner's control probe, recorded in
+  `docs/specs/01-register-map.md`.

@@ -64,7 +64,7 @@ func newServeCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 	c := &cobra.Command{
 		Use:   "serve",
 		Short: "Poll the device and serve a read-only status page",
-		Long: `Serve polls the device with Modbus function 03 only, tier by tier, and
+		Long: `Serve polls the device with Modbus function 03, tier by tier, and
 serves a read-only status page on HTTP_ADDR until interrupted: / is the
 status page, /healthz answers while the process runs and /readyz answers 200
 once the identity has been read and the fast tier is fresh.
@@ -74,7 +74,11 @@ device needs both MODE=live and the --live flag.
 
 Once the device ID is known, with MODE=live and MQTT_BROKER_URL it publishes
 Home Assistant discovery, availability and state to the broker; in MODE=mock
-it publishes into a discarding publisher.`,
+it publishes into a discarding publisher.
+
+With CONTROL_ENABLED=true it also takes timed charge and discharge windows
+from the MQTT plan topic and writes only the control point, battery target
+and heartbeat, releasing at each window's end and on shutdown.`,
 		Args: cobra.NoArgs,
 		RunE: sc.runE,
 	}

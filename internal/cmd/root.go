@@ -73,7 +73,7 @@ func RunWith(ctx context.Context, args []string, getenv func(string) string, std
 func newRootCommand(getenv func(string) string, hooks Hooks) *cobra.Command {
 	root := &cobra.Command{
 		Use:           binaryName,
-		Short:         "Read-only tooling and status page for the EcoFlow Stream AC 5000 over local Modbus TCP, publishing to MQTT with Home Assistant discovery",
+		Short:         "Tooling, status page and MQTT bridge for the EcoFlow Stream AC 5000 over local Modbus TCP, with Home Assistant discovery and optional timed control",
 		Version:       buildinfo.Version,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,

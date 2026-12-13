@@ -1,8 +1,10 @@
 # 00 — Overview
 
 `ecoflow-stream-manager` bridges an EcoFlow STREAM system to MQTT with
-Home Assistant autodiscovery. The supported device is the Stream AC 5000,
-reached over local Modbus TCP only, never the EcoFlow cloud.
+Home Assistant autodiscovery, and, when `CONTROL_ENABLED=true`, applies
+timed charge and discharge windows that Home Assistant sends over MQTT. The
+supported device is the Stream AC 5000, reached over local Modbus TCP only,
+never the EcoFlow cloud.
 
 This page says what exists today and what does not. Requirement IDs live in
 [`REQUIREMENTS.md`](REQUIREMENTS.md).
@@ -23,9 +25,12 @@ This page says what exists today and what does not. Requirement IDs live in
   `.env.dist`. `MODE` is `mock` by default; `live` needs the device host. The
   device host is printed as `REDACTED` wherever a config is logged or
   formatted.
-- **Read-only Modbus TCP client** (`internal/modbus`). Function 03 (read
-  holding registers) only; no code path can send a write. Errors never name
-  the device's address.
+- **Modbus TCP client** (`internal/modbus`). Function 03 (read holding
+  registers), and function 06 (write single register) only through
+  `WriteRegister`, which is reachable only through the control adapter when
+  `CONTROL_ENABLED=true`; with control off every connection is held behind a
+  read-only adapter with no write method. Errors never name the device's
+  address.
 - **Register map** (`internal/stream`). The 94 registers EcoFlow documents for
   the STREAM 5000 series, as one typed Go table, with decode rules for each
   type. The owner's capture of 2026-12-06 confirms 87 registers; the six
@@ -33,9 +38,12 @@ This page says what exists today and what does not. Requirement IDs live in
   the write-only heartbeat stays `documented`. See
   [`01-register-map.md`](01-register-map.md).
 - **Mock device** (`internal/mockdevice`). A Modbus TCP server on loopback
-  that serves a synthetic installation, or the words of a capture fixture. It
-  answers function 03 only and counts anything else, so tests can prove no
-  write was sent.
+  that serves a synthetic installation, or the words of a capture fixture,
+  through a behavioural simulator of the control point, the heartbeat
+  watchdog and the power ramp. It answers function 03, and function 06 on
+  the three control registers only, and counts every request, so tests can
+  prove which writes were sent. `mock-device` serves it standalone on
+  loopback.
 - **`capture` command.** Reads every documented register once, plus block,
   gap, SunSpec and optional second-connection probes, and writes a redacted
   JSON fixture and a plain-text summary. In mock mode it reads the mock
@@ -66,12 +74,23 @@ This page says what exists today and what does not. Requirement IDs live in
   for the device, to an MQTT broker. It runs only with `MODE=live` and
   `MQTT_BROKER_URL`; in mock mode it publishes into a discarding publisher
   instead. See [`07-mqtt-home-assistant.md`](07-mqtt-home-assistant.md).
+- **Device control** (`internal/control`, reconcile in `internal/poller`).
+  With `CONTROL_ENABLED=true` (default `false`), `serve` takes a plan of
+  timed charge and discharge windows from Home Assistant on an MQTT topic,
+  runs it on its own clock and, inside its poll loop over its one Modbus
+  connection, writes only three registers: `control_point`,
+  `battery_target_power` and `heartbeat`. It holds control only inside a
+  window and releases it at the window's end, on failure and at shutdown.
+  Home Assistant gets eight control entities, among them a Cancel plan
+  button, and the status page a Control section. Everything runs in mock
+  mode against the simulator. See
+  [`08-device-control.md`](08-device-control.md).
 
 ## What does not exist yet
 
 - A JSON view of the reading.
-- Any control of the device: settings, limits, control point, heartbeat. No
-  code writes a register.
+- Any control beyond the timed windows: no settings, limits, backup reserve,
+  SOC limit or app schedule is ever written.
 - Deployment manifests: the deployment lives in the owner's infrastructure
   repository.
 
@@ -82,5 +101,6 @@ The owner runs a release image with `MODE=live`, `--live` and
 Assistant: 14 enabled entities, the energy counters accepted by the Energy
 dashboard, the readings unavailable within 3 × the fast interval when the
 device drops off the network while "Device connected" reads off, and both
-availability topics `offline` after a graceful stop. Control of the device
-comes after that.
+availability topics `offline` after a graceful stop. Then, after the
+release that contains device control, the owner runs the live checklist in
+[`08-device-control.md`](08-device-control.md#the-owners-live-checklist).
