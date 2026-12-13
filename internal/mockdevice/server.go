@@ -8,16 +8,22 @@
 // address matches the real device: the owner's capture of 2026-12-06 saw it
 // on each of the three reads that bridge a gap between documented registers.
 // The capture never read the heartbeat, so its behaviour stays unconfirmed.
-// Any other function code is answered with exception 01 and counted, never
-// acted on, so tests can prove that nothing but function 03 was sent.
+// Function 06 is answered with an exact echo on the three registers
+// stream.ControlWritable allows and with a 0x86 exception elsewhere; any
+// other function code is answered with exception 01 and counted, never acted
+// on, so tests can prove which functions were sent.
 //
 // The server listens on 127.0.0.1 only. Options inject the failures tests
 // need: a delay, a dropped connection, an exception at an address and a
 // limit on concurrent connections. Runtime controls change a running server:
 // SetWords merges new words into the map, SetDelay changes the delay,
 // DropNext drops the connection that sends the next request, and SetRefuse
-// closes every new connection at once. The mock stays a static map that
-// changes only when a test says so; it is not a simulator of the device.
+// closes every new connection at once.
+//
+// A Sim behind the server simulates the control point, the 60 s heartbeat
+// watchdog and the ramp of battery, grid and inverter power, all on an
+// injectable clock. Until something writes, reads return exactly the words
+// the server was given.
 package mockdevice
 
 import (
@@ -35,6 +41,7 @@ import (
 
 const (
 	funcReadHolding uint8 = 0x03
+	funcWriteSingle uint8 = 0x06
 	exceptionBit    uint8 = 0x80
 	maxReadCount          = 125
 
@@ -56,12 +63,12 @@ type Server struct {
 	dropAfter int
 	failAt    map[uint16]uint8
 	maxConns  int
+	sim       *Sim
 
 	done chan struct{}
 	wg   sync.WaitGroup
 
 	mu          sync.Mutex
-	words       map[uint16]uint16
 	delay       time.Duration
 	dropNext    bool
 	refuse      bool
@@ -75,13 +82,41 @@ type Server struct {
 	functions   map[uint8]int
 }
 
-// Option configures a Server.
-type Option func(*Server)
+// Option configures a Server or a Sim. New applies every option; NewSim
+// applies the simulator's (WithClock, WithWatchdog, WithRamp) and ignores the
+// rest.
+type Option func(*options)
+
+// options holds every setting an Option can change.
+type options struct {
+	dropAfter int
+	failAt    map[uint16]uint8
+	maxConns  int
+	delay     time.Duration
+	clock     func() time.Time
+	watchdog  time.Duration
+	ramp      time.Duration
+}
+
+// buildOptions returns the defaults with opts applied in order.
+func buildOptions(opts []Option) options {
+	o := options{
+		dropAfter: -1,
+		failAt:    make(map[uint16]uint8),
+		clock:     time.Now,
+		watchdog:  defaultWatchdog,
+		ramp:      defaultRamp,
+	}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
 
 // WithDelay makes the server wait d before every response. Close interrupts
 // the wait.
 func WithDelay(d time.Duration) Option {
-	return func(s *Server) { s.delay = d }
+	return func(o *options) { o.delay = d }
 }
 
 // WithDropAfter makes the server answer the first n requests it receives,
@@ -89,42 +124,57 @@ func WithDelay(d time.Duration) Option {
 // request n+1 without answering it. The drop happens once; later requests on
 // new connections are answered. A negative n disables the drop.
 func WithDropAfter(n int) Option {
-	return func(s *Server) { s.dropAfter = n }
+	return func(o *options) { o.dropAfter = n }
 }
 
 // WithFailAddress makes any function 03 read whose range covers addr fail
 // with exception code. It may be given more than once.
 func WithFailAddress(addr uint16, code uint8) Option {
-	return func(s *Server) { s.failAt[addr] = code }
+	return func(o *options) { o.failAt[addr] = code }
 }
 
 // WithMaxConnections makes the server close, without reading from it, any
 // connection that arrives while n are already open. Zero or negative means
 // no limit.
 func WithMaxConnections(n int) Option {
-	return func(s *Server) { s.maxConns = n }
+	return func(o *options) { o.maxConns = n }
 }
 
-// New returns a Server that serves a copy of words, keyed by wire address.
-// Addresses of write-only registers are removed from the copy. The server is
-// not listening until Start.
+// WithClock makes the simulator read the time from now instead of time.Now,
+// so a test can advance a fake clock past the watchdog without sleeping.
+// time.Now is already fake inside a synctest bubble.
+func WithClock(now func() time.Time) Option {
+	return func(o *options) { o.clock = now }
+}
+
+// WithWatchdog sets how long after the last heartbeat the override stays
+// active; the default is 60 s, as on the device.
+func WithWatchdog(d time.Duration) Option {
+	return func(o *options) { o.watchdog = d }
+}
+
+// WithRamp sets how long battery power takes to reach a new target; the
+// default is 6 s. Zero or negative moves it at once.
+func WithRamp(d time.Duration) Option {
+	return func(o *options) { o.ramp = d }
+}
+
+// New returns a Server that serves a copy of words, keyed by wire address,
+// through a Sim built from the same options. Addresses of write-only
+// registers are removed from the copy. The server is not listening until
+// Start.
 func New(words map[uint16]uint16, opts ...Option) *Server {
-	s := &Server{
-		words:     maps.Clone(words),
-		dropAfter: -1,
-		failAt:    make(map[uint16]uint8),
+	o := buildOptions(opts)
+	return &Server{
+		dropAfter: o.dropAfter,
+		failAt:    o.failAt,
+		maxConns:  o.maxConns,
+		delay:     o.delay,
+		sim:       newSim(words, o),
 		done:      make(chan struct{}),
 		conns:     make(map[net.Conn]struct{}),
 		functions: make(map[uint8]int),
 	}
-	if s.words == nil {
-		s.words = make(map[uint16]uint16)
-	}
-	dropWriteOnly(s.words)
-	for _, opt := range opts {
-		opt(s)
-	}
-	return s
 }
 
 // dropWriteOnly deletes the addresses of write-only registers from words.
@@ -224,12 +274,15 @@ func (s *Server) Connections() int {
 
 // SetWords merges words into the served map, keyed by wire address, so later
 // reads see them. Addresses of write-only registers are skipped, as in New.
+// Words for the control point or the battery target change the simulated
+// registers, as a write would.
 func (s *Server) SetWords(words map[uint16]uint16) {
-	merged := maps.Clone(words)
-	dropWriteOnly(merged)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	maps.Copy(s.words, merged)
+	s.sim.setWords(words)
+}
+
+// Control returns the simulated control state.
+func (s *Server) Control() SimControl {
+	return s.sim.Control()
 }
 
 // SetDelay makes the server wait d before every later response; zero or
@@ -367,45 +420,64 @@ func (s *Server) wait() bool {
 
 // respond returns the response PDU for a request PDU.
 func (s *Server) respond(pdu []byte) []byte {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	fn := pdu[0]
-	if fn != funcReadHolding {
-		return []byte{fn | exceptionBit, excIllegalFunction}
+	switch fn := pdu[0]; fn {
+	case funcReadHolding:
+		return s.read(pdu)
+	case funcWriteSingle:
+		return s.write(pdu)
+	default:
+		return exception(fn, excIllegalFunction)
 	}
+}
+
+// read answers a function 03 request: an address set by WithFailAddress
+// fails first, then the Sim answers.
+func (s *Server) read(pdu []byte) []byte {
 	if len(pdu) != 5 {
-		return exception(excIllegalValue)
+		return exception(funcReadHolding, excIllegalValue)
 	}
 	addr := binary.BigEndian.Uint16(pdu[1:])
-	count := int(binary.BigEndian.Uint16(pdu[3:]))
+	count := binary.BigEndian.Uint16(pdu[3:])
 	if count == 0 || count > maxReadCount {
-		return exception(excIllegalValue)
+		return exception(funcReadHolding, excIllegalValue)
 	}
-	if int(addr)+count > 1<<16 {
-		return exception(excIllegalAddress)
+	if int(addr)+int(count) > 1<<16 {
+		return exception(funcReadHolding, excIllegalAddress)
 	}
-
 	for i := range count {
-		if code, ok := s.failAt[addr+uint16(i)]; ok {
-			return exception(code)
+		if code, ok := s.failAt[addr+i]; ok {
+			return exception(funcReadHolding, code)
 		}
 	}
-	out := make([]byte, 2, 2+2*count)
+	words, code := s.sim.Read(addr, count)
+	if code != 0 {
+		return exception(funcReadHolding, code)
+	}
+	out := make([]byte, 2, 2+2*len(words))
 	out[0] = funcReadHolding
-	out[1] = byte(2 * count)
-	for i := range count {
-		w, ok := s.words[addr+uint16(i)]
-		if !ok {
-			return exception(excIllegalAddress)
-		}
+	out[1] = byte(2 * len(words))
+	for _, w := range words {
 		out = binary.BigEndian.AppendUint16(out, w)
 	}
 	return out
 }
 
-// exception returns a function 03 exception PDU with code.
-func exception(code uint8) []byte {
-	return []byte{funcReadHolding | exceptionBit, code}
+// write answers a function 06 request with the request's own PDU when the
+// Sim accepts it, and a 0x86 exception otherwise.
+func (s *Server) write(pdu []byte) []byte {
+	if len(pdu) != 5 {
+		return exception(funcWriteSingle, excIllegalValue)
+	}
+	if code := s.sim.Write(binary.BigEndian.Uint16(pdu[1:]), binary.BigEndian.Uint16(pdu[3:])); code != 0 {
+		return exception(funcWriteSingle, code)
+	}
+	return pdu
+}
+
+// exception returns an exception PDU for function fn with code: fn with the
+// exception bit set, then the code.
+func exception(fn, code uint8) []byte {
+	return []byte{fn | exceptionBit, code}
 }
 
 // frame wraps pdu in an MBAP header that echoes the request's transaction
