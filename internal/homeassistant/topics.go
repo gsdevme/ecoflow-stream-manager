@@ -4,6 +4,7 @@ package homeassistant
 const (
 	Sensor       = "sensor"
 	BinarySensor = "binary_sensor"
+	Button       = "button"
 )
 
 // Device block constants, default prefixes and availability payloads.
@@ -26,6 +27,8 @@ type Config struct {
 	TopicPrefix     string
 	DeviceID        string
 	ObjectIDPrefix  string
+	// Control adds the configs of [ControlEntities] to [Config.BuildDiscovery].
+	Control bool
 }
 
 // Message is one publish; the publisher applies QoS 1 and retain.
@@ -55,6 +58,18 @@ func (c Config) AvailabilityTopic() string {
 // <base>/device.
 func (c Config) DeviceAvailabilityTopic() string {
 	return c.BaseTopic() + "/device"
+}
+
+// PlanTopic returns the topic of the plan state document, <base>/plan, which
+// the control entities read.
+func (c Config) PlanTopic() string {
+	return c.BaseTopic() + "/plan"
+}
+
+// PlanCommandTopic returns the topic Home Assistant sends plans to,
+// <base>/plan/set, which the control button presses.
+func (c Config) PlanCommandTopic() string {
+	return c.BaseTopic() + "/plan/set"
 }
 
 // DiscoveryTopic returns the discovery config topic of the entity key of

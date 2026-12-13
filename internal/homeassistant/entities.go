@@ -22,6 +22,23 @@ type Entity struct {
 	// Enabled false adds "enabled_by_default": false.
 	Enabled bool
 
+	// Options lists the states of an enum sensor; nil omits the key.
+	Options []string
+	// StateTopic and ValueTemplate are a control sensor's state_topic and
+	// value_template; a table row leaves them empty and reads ~/state at its
+	// key.
+	StateTopic, ValueTemplate string
+	// JSONAttributesTemplate, when set, adds json_attributes_template and
+	// json_attributes_topic ~/plan.
+	JSONAttributesTemplate string
+	// CommandTopic and PayloadPress are a button's command_topic and
+	// payload_press.
+	CommandTopic, PayloadPress string
+
+	// control marks a row of [ControlEntities]: it describes the daemon, so
+	// it uses bridge availability only.
+	control bool
+
 	// field returns a pointer to the typed field the row reads, in the form
 	// telemetry.SourcesOf takes; nil on a bridge row.
 	field func(*telemetry.Reading) any
@@ -33,10 +50,11 @@ type Entity struct {
 	bridge func(*telemetry.Snapshot, time.Time) any
 }
 
-// Bridge reports whether e is a bridge-health entity, read from the
-// snapshot rather than the device and available on the bridge topic alone.
+// Bridge reports whether e is available on the bridge topic alone: a
+// bridge-health entity, read from the snapshot rather than the device, or a
+// control entity, which describes the daemon.
 func (e Entity) Bridge() bool {
-	return e.bridge != nil
+	return e.bridge != nil || e.control
 }
 
 // Entities returns the entity table, in publishing order: the 14 entities

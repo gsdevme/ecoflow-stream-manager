@@ -6,7 +6,8 @@ import (
 )
 
 // BuildDiscovery returns one discovery config per entity, in table order,
-// each on its [Config.DiscoveryTopic]; firmware fills the device block's
+// then, when [Config.Control] is set, one per row of [ControlEntities], each
+// on its [Config.DiscoveryTopic]; firmware fills the device block's
 // sw_version and is left out when empty. Payload keys are in encoding/json's
 // sorted map order, so two builds are byte-equal. The device ID is the only
 // identifier in a topic, unique ID or device block; the serial number never
@@ -21,10 +22,17 @@ import (
 // or the device does; the list entries spell out full topics rather than
 // "~/…" so they do not rely on "~" expansion inside list items. A
 // bridge-health entity uses only the bridge topic, so it can report a lost
-// device.
+// device, and so does a control entity, which describes the daemon.
+//
+// A table row reads its key from ~/state. A control sensor reads ~/plan with
+// its own template, and the control button carries a command topic and no
+// state keys.
 func (c Config) BuildDiscovery(firmware string) ([]Message, error) {
 	device := c.device(firmware)
 	es := Entities()
+	if c.Control {
+		es = append(es, ControlEntities()...)
+	}
 	msgs := make([]Message, 0, len(es))
 	for _, e := range es {
 		payload, err := json.Marshal(c.discovery(e, device))
@@ -59,14 +67,32 @@ func (c Config) discovery(e Entity, device map[string]any) map[string]any {
 		"unique_id":         c.uniqueID(e.Key),
 		"object_id":         objectID,
 		"default_entity_id": e.Component + "." + objectID,
-		"state_topic":       "~/state",
-		"value_template":    "{{ value_json." + e.Key + " }}",
 		"device":            device,
 	}
-	if e.Component == BinarySensor {
+	switch {
+	case e.Component == Button:
+		p["command_topic"] = e.CommandTopic
+		p["payload_press"] = e.PayloadPress
+		p["qos"] = 1
+		p["retain"] = false
+	case e.control:
+		p["state_topic"] = e.StateTopic
+		p["value_template"] = e.ValueTemplate
+	case e.Component == BinarySensor:
+		p["state_topic"] = "~/state"
 		p["value_template"] = "{% if value_json." + e.Key + " is none %}None{% elif value_json." + e.Key + " %}ON{% else %}OFF{% endif %}"
 		p["payload_on"] = "ON"
 		p["payload_off"] = "OFF"
+	default:
+		p["state_topic"] = "~/state"
+		p["value_template"] = "{{ value_json." + e.Key + " }}"
+	}
+	if e.Options != nil {
+		p["options"] = e.Options
+	}
+	if e.JSONAttributesTemplate != "" {
+		p["json_attributes_topic"] = planStateTopic
+		p["json_attributes_template"] = e.JSONAttributesTemplate
 	}
 	if e.Bridge() {
 		p["availability_topic"] = "~/availability"

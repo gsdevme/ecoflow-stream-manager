@@ -1,0 +1,23 @@
+{
+  "availability_topic": "~/availability",
+  "command_topic": "~/plan/set",
+  "default_entity_id": "button.ecoflow_stream_control_cancel",
+  "device": {
+    "identifiers": [
+      "0123456789ab"
+    ],
+    "manufacturer": "EcoFlow",
+    "model": "STREAM AC 5000",
+    "name": "EcoFlow STREAM",
+    "sw_version": "1.1.7.34"
+  },
+  "name": "Cancel plan",
+  "object_id": "ecoflow_stream_control_cancel",
+  "payload_available": "online",
+  "payload_not_available": "offline",
+  "payload_press": "{\"windows\":[]}",
+  "qos": 1,
+  "retain": false,
+  "unique_id": "0123456789ab_control_cancel",
+  "~": "ecoflow-stream/0123456789ab"
+}
