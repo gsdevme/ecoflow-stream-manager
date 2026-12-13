@@ -274,3 +274,21 @@ func TestEnumStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestControlWritable(t *testing.T) {
+	want := map[uint16]bool{40608: true, 45649: true, 45650: true}
+	var got []uint16
+	for addr := range 1 << 16 {
+		if stream.ControlWritable(uint16(addr)) {
+			got = append(got, uint16(addr))
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ControlWritable is true for %v, want exactly 40608, 45649 and 45650", got)
+	}
+	for _, addr := range got {
+		if !want[addr] {
+			t.Errorf("ControlWritable(%d) = true, want false", addr)
+		}
+	}
+}

@@ -34,7 +34,9 @@ Official unless noted.
 - Port 502, unit ID 1, no authentication. Both are configurable
   (`DEVICE_PORT`, `DEVICE_UNIT_ID`).
 - All registers are holding registers, read with function 03. The client
-  implements no other function.
+  also sends function 06 (write single register), only through
+  `WriteRegister`, and no other function; `stream.ControlWritable` is the
+  allowlist of the three registers that may be written.
 - **The catalog address goes on the wire as-is.** Reading "40519" sends
   address 40519, not 518 or 40518. The official example, the integration and
   community captures agree, and the owner's capture confirms it on the
@@ -231,6 +233,57 @@ Block reads took 20–206 ms, the slowest being 40594x2; all 28 were accepted,
 and all three gap probes again returned exception 02. Nothing stalled, though
 this run too was outside the :05–:07 window.
 
+### Control probe (2026-12-13)
+
+The owner ran a throwaway, stdlib-only probe against the real device on
+2026-12-13 (firmware 1.1.7.34), with the daemon stopped for the power tests.
+Every writing step was a dry run unless confirmed, read each register first,
+skipped a write that already matched, read it back after, and restored the
+original values at the end. It is not committed and changes no status.
+Durations below are relative; the probe printed a sample every 5 s.
+
+Registers used, all at their catalog address on the wire (`stream.WireAddress`):
+
+| Address | Register | Type | Written |
+|---|---|---|---|
+| 40608 | `heartbeat` | `u16`, write-only | `1` |
+| 45649 | `control_point` | `u16` | `1` (battery), then `0` (none) |
+| 45650 | `battery_target_power` | `s16`, W | `+150`, `-150`, then `0` |
+
+| Question | Measured answer |
+|---|---|
+| Are writes accepted? | Yes, with function 06; every write was acknowledged and confirmed by read-back, with "View and control" access in the app |
+| A heartbeat with no control point | Changes nothing: three heartbeats at 20 s intervals, battery idle, registers unchanged |
+| Sign on the battery point | Positive charges, negative discharges. +150 W gave `battery_power` +147 to +151 W with `grid_power` +147 to +150 W and `inverter_active_power` −147 to −151 W; −150 W gave −147 to −151 W with `grid_power` and the inverter mirrored. `system_consumption_power` stayed about 0 W |
+| 50 W steps | Honoured: a 150 W target held within a few watts; it was not rounded to 100 or 200 |
+| Response time | +137 W 5 s after taking control, on target by 10 s |
+| Releasing (control point to 0) | Battery at 0 W at the next sample, about 6 s later; back on the app schedule |
+| Heartbeats stop | Override dropped 61 to 66 s after the last heartbeat, ramping from about −150 W to −4 W within one 5 s sample; app schedule resumed |
+| Registers after the timeout | Not cleared: `control_point` still read 1 and the target −150 for five minutes, ignored by the device |
+| Heartbeat after a timeout | Revives the stale override: heartbeats alone, 90 s after the timeout, brought the battery back to −141 W within 6 s, then about −148 W |
+| Two Modbus clients | Not workable. With the daemon polling, the probe's reads timed out for 20 s while the daemon read, then the reverse; a read-only probe (no writes at all) reproduced it, so it is connection contention, not the writes |
+
+What this means for the register map:
+
+- `heartbeat` is the dead-man's switch and it works: with no heartbeat for
+  about 60 s the override drops and the device returns to the app's
+  schedule.
+- `heartbeat` stays `documented`: it is write-only, so no capture can confirm
+  it. This probe, which acknowledged every heartbeat write and showed the
+  override drop 61 to 66 s after the last one, is the only evidence for it,
+  and the basis on which `stream.ControlWritable` allowlists it and the
+  daemon relies on it.
+- `control_point` and `battery_target_power` are not cleared at the
+  timeout, and a later heartbeat revives them; a writer must set
+  `control_point` to 0 explicitly to release, and before its first
+  heartbeat after a restart.
+- On `battery_target_power`, positive charges and negative discharges.
+
+Not tested: control points 2 to 4, powers above 150 W, function 16, whether
+an override respects the backup reserve and the SOC limits, what "View
+only" access returns for a write, and which exception a write to a
+read-only register returns.
+
 ## Registers
 
 94 registers, in address order, generated from `stream.All()`.
@@ -340,8 +393,8 @@ reads.
 ## Open questions
 
 The owner's capture of 2026-12-06 answers questions 1–7; each of those
-answers cites the fixture's probe labels and register values. A probe run on
-2026-12-07, which is not committed, answers question 8.
+answers cites the fixture's probe labels and register values. The control
+probe of 2026-12-13, which is not committed, answers question 8.
 
 1. Does address-as-is hold on this AC 5000 (40519 returns plausible floats)?
 
@@ -403,14 +456,21 @@ answers cites the fixture's probe labels and register values. A probe run on
 8. Optional, behind a flag: does the device accept a second TCP client while
    the first is connected?
 
-   Answer: yes. The committed capture ran without `--probe-connections`, so
-   its `connections` is empty, but in the probe run of 2026-12-07 a second
-   connection, opened while the main connection was open, read `system_soc`
-   in 319 ms. The daemon still holds one connection by choice.
+   Answer: not under sustained polling. In the
+   [control probe](#control-probe-2026-12-13) of 2026-12-13 a second client
+   reading while the daemon polled timed out for 20 s while the daemon read,
+   then the reverse; a read-only probe, with no writes at all, reproduced it,
+   so it is connection contention. The single 319 ms read of `system_soc`
+   over a second connection in the probe run of 2026-12-07 did not show it.
+   The committed capture ran without `--probe-connections`, so its
+   `connections` is empty. The daemon holds one connection, and device
+   control shares it.
 
 Not answered by a capture, because they need writes or long observation:
-heartbeat timeout behaviour, whether "View only" access rejects writes, and
-the hourly stall pattern below.
+heartbeat timeout behaviour, answered by the
+[control probe](#control-probe-2026-12-13); whether "View only" access
+rejects writes, which no probe has tested; and the hourly stall pattern
+below.
 
 ## Known trouble
 

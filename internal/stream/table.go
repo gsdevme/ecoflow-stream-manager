@@ -257,6 +257,25 @@ func indexBy[K comparable](key func(Register) K) map[K]Register {
 	return m
 }
 
+// ControlWritable reports whether addr may be written: it is true for exactly
+// heartbeat (40608), control_point (45649) and battery_target_power (45650),
+// and false for every other address, settings, limits and reserve included.
+// It is the one allowlist of writable registers; the daemon's control adapter
+// and the mock device both call it.
+//
+// heartbeat is allowlisted although its status is Documented: a write-only
+// register can never be confirmed by a capture, so it is relied on only on the
+// evidence of the owner's control probe of 2026-12-13, recorded in
+// docs/specs/01-register-map.md, which showed the device acknowledging the
+// writes and dropping the override about 60 s after the last one.
+func ControlWritable(addr uint16) bool {
+	switch addr {
+	case AddrHeartbeat, AddrControlPoint, AddrBatteryTargetPower:
+		return true
+	}
+	return false
+}
+
 // All yields every register in the table in ascending address order. Each
 // register is a copy; changing it does not change the table.
 func All() iter.Seq[Register] {
