@@ -22,6 +22,7 @@ this file in the same change as the behaviour.
 | `DP` | Deployment: container image, build context and image publishing |
 | `MQ` | MQTT: the broker client, the publisher service, the publish loop and its status |
 | `HA` | Home Assistant payloads: entities, topics, discovery, state and availability |
+| `MD` | The behavioural mock device: simulation, watchdog, ramp, exclusive mode, `mock-device` |
 
 ## SC — Scaffolding
 
@@ -119,7 +120,7 @@ this file in the same change as the behaviour.
 - **REQ-CP-17** `ReadFile` rejects a fixture that does not record redaction with `ErrNotRedacted`. → `internal/stream/fixture.go`
 - **REQ-CP-18** `WriteSummary` prints the summary on stdout, from the redacted fixture: header, topology, facts, one line per register, every probe, and answers to the open questions, with every non-printable byte shown as `?`. → `internal/stream/summary.go`
 - **REQ-CP-19** The mock device `Server` (`New`, `Start`, `Addr`, `Close`) listens on 127.0.0.1 only and answers function 03 with the words when every address in the range is assigned and exception 02 otherwise; write-only registers are never served. → `internal/mockdevice/server.go`
-- **REQ-CP-20** The mock device answers any other function code with exception 01 and counts it, never acting on it, and `FunctionCounts` reports the counts so tests can prove only function 03 was sent. → `internal/mockdevice/server.go`
+- **REQ-CP-20** (amended) The mock device answers function 06 as REQ-MD-01 says and any other function code but 03 with exception 01, counted and never acted on; `FunctionCounts` lets tests prove which functions were sent. → `internal/mockdevice/server.go`
 - **REQ-CP-21** Each `Option` injects a test condition: `WithDelay`, `WithDropAfter`, `WithFailAddress` and `WithMaxConnections`; `Connections` counts accepted connections; and `FromFixture` serves a fixture's `WordMap`, so a fixture round-trips. → `internal/mockdevice/server.go`
 - **REQ-CP-22** `Synthetic` returns the words of a made-up installation: one standalone AC 5000, master, with one pack of 5,024 Wh and no PV, made-up serials, every other readable register zero and every pack 2 and pack 3 register zero or empty. → `internal/mockdevice/synthetic.go`
 - **REQ-CP-23** The mock device has runtime controls, all under its mutex: `SetWords` merges new words, `SetDelay` changes the response delay, `DropNext` closes the connection that sends the next request, and `SetRefuse` closes every newly accepted connection at once. → `internal/mockdevice/server.go`
@@ -218,3 +219,12 @@ this file in the same change as the behaviour.
 - **REQ-HA-08** The six lifetime energy counters are `device_class: energy`, `state_class: total_increasing`, `kWh`, with no `last_reset`. → `internal/homeassistant/entities.go`
 - **REQ-HA-09** No topic, payload or unique ID contains the serial number, full or masked; the device ID is the only identifier. → `internal/homeassistant/discovery.go`
 - **REQ-HA-10** The package is pure: no I/O, no clock, no goroutines, and imports no internal package but `telemetry` and `stream`. → `internal/homeassistant/doc.go`
+
+## MD — Mock device
+
+- **REQ-MD-01** The mock answers function 06 only where `stream.ControlWritable` is true, echoing the request; elsewhere exception 02; a control point outside 0–4 or a heartbeat other than 1 gets exception 03; a refused 06 carries function code 0x86 and a refused 03 keeps 0x83; function 16 and other codes get exception 01 with their own code and the exception bit; `FunctionCounts` counts every request. → `internal/mockdevice/sim.go`, `internal/mockdevice/server.go`
+- **REQ-MD-02** The override is active exactly when the control point is 1 and the last heartbeat is within the watchdog (default 60 s); a timeout clears no register, and a later heartbeat revives the override. → `internal/mockdevice/sim.go`
+- **REQ-MD-03** While active, `battery_power` ramps linearly over the ramp time (default 6 s) to the target, and back to the baseline word when inactive; `grid_power` follows by the same delta and `inverter_active_power` by its negative; nothing else changes. → `internal/mockdevice/sim.go`
+- **REQ-MD-04** The simulator has no goroutines and reads time from its clock (`WithClock`, default `time.Now`); `Sim` can be driven without sockets. → `internal/mockdevice/sim.go`
+- **REQ-MD-05** With no write, the mock serves exactly the words it was given, as before. → `internal/mockdevice/server.go`
+- **REQ-MD-06** `Control` reports the simulated control point, target, last heartbeat and whether the override is active. → `internal/mockdevice/server.go`

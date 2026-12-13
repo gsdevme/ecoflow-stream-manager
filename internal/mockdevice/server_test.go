@@ -204,12 +204,102 @@ func TestCountsOtherFunctions(t *testing.T) {
 	s := New(map[uint16]uint16{100: 0})
 	addr := start(t, s)
 
-	pdu := rawExchange(t, addr, 0x1234, []byte{0x06, 0x00, 0x64, 0x00, 0x01})
-	if want := []byte{0x86, 0x01}; !slices.Equal(pdu, want) {
-		t.Fatalf("response PDU = % x, want % x", pdu, want)
+	pdu := rawExchange(t, addr, 0x1234, []byte{0x10, 0x00, 0x64, 0x00, 0x01, 0x02, 0x00, 0x01})
+	if want := []byte{0x90, 0x01}; !slices.Equal(pdu, want) {
+		t.Fatalf("function 16 response PDU = % x, want % x", pdu, want)
 	}
-	if got, want := s.FunctionCounts(), map[uint8]int{6: 1}; !maps.Equal(got, want) {
+	pdu = rawExchange(t, addr, 0x1235, []byte{0x06, 0x00, 0x64, 0x00, 0x01})
+	if want := []byte{0x86, 0x02}; !slices.Equal(pdu, want) {
+		t.Fatalf("function 06 response PDU = % x, want % x", pdu, want)
+	}
+	if got, want := s.FunctionCounts(), map[uint8]int{16: 1, 6: 1}; !maps.Equal(got, want) {
 		t.Fatalf("FunctionCounts = %v, want %v", got, want)
+	}
+}
+
+func TestServerWriteEchoes(t *testing.T) {
+	s := New(simWords())
+	addr := start(t, s)
+
+	req := []byte{0x06, 0xB2, 0x51, 0x00, 0x01}
+	if pdu := rawExchange(t, addr, 9, req); !slices.Equal(pdu, req) {
+		t.Fatalf("response PDU = % x, want the echo % x", pdu, req)
+	}
+	if got := s.Control().Point; got != 1 {
+		t.Fatalf("Control().Point = %d, want 1", got)
+	}
+	if got := s.FunctionCounts()[6]; got != 1 {
+		t.Fatalf("FunctionCounts()[6] = %d, want 1", got)
+	}
+}
+
+func TestServerRefusedWriteIs0x86(t *testing.T) {
+	addr := start(t, New(simWords()))
+	tests := []struct {
+		name     string
+		req, out []byte
+	}{
+		{"heartbeat value 10", []byte{0x06, 0x9E, 0xA0, 0x00, 0x0A}, []byte{0x86, 0x03}},
+		{"off the allowlist", []byte{0x06, 0x9E, 0x98, 0x00, 0x0A}, []byte{0x86, 0x02}},
+		{"short PDU", []byte{0x06, 0xB2, 0x51}, []byte{0x86, 0x03}},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if pdu := rawExchange(t, addr, uint16(i+1), tt.req); !slices.Equal(pdu, tt.out) {
+				t.Fatalf("response PDU = % x, want % x", pdu, tt.out)
+			}
+		})
+	}
+}
+
+func TestServerReadExceptionKeeps0x83(t *testing.T) {
+	addr := start(t, New(map[uint16]uint16{100: 0xAAAA, 101: 0xBBBB}))
+	if pdu := rawExchange(t, addr, 3, []byte{0x03, 0x00, 0x64, 0x00, 0x03}); !slices.Equal(pdu, []byte{0x83, 0x02}) {
+		t.Fatalf("gap read response PDU = % x, want 83 02", pdu)
+	}
+}
+
+func TestSimSeedsControlFromWords(t *testing.T) {
+	words := Synthetic()
+	words[stream.AddrControlPoint] = 1
+	words[stream.AddrBatteryTargetPower] = 0xFF6A
+	sim := NewSim(words, WithClock(newClock().now))
+	if got, want := sim.Control(), (SimControl{Point: 1, TargetW: -150}); got != want {
+		t.Fatalf("Sim.Control = %+v, want %+v", got, want)
+	}
+
+	s := New(words)
+	if got := s.Control(); got.Point != 1 || got.TargetW != -150 || got.Active {
+		t.Fatalf("Server.Control = %+v, want point 1, target -150, inactive", got)
+	}
+	s.SetWords(map[uint16]uint16{stream.AddrBatteryTargetPower: 100})
+	if got := s.Control().TargetW; got != 100 {
+		t.Fatalf("TargetW after SetWords = %d, want 100", got)
+	}
+}
+
+func TestServerControl(t *testing.T) {
+	c := newClock()
+	s := New(simWords(), WithClock(c.now))
+	m := dial(t, start(t, s))
+
+	for _, w := range []struct{ addr, value uint16 }{
+		{stream.AddrBatteryTargetPower, 150},
+		{stream.AddrControlPoint, 1},
+		{stream.AddrHeartbeat, 1},
+	} {
+		if err := m.WriteRegister(t.Context(), w.addr, w.value); err != nil {
+			t.Fatalf("WriteRegister(%d, %d): %v", w.addr, w.value, err)
+		}
+	}
+	want := SimControl{Point: 1, TargetW: 150, LastHeartbeat: c.now(), Active: true}
+	if got := s.Control(); got != want {
+		t.Fatalf("Control = %+v, want %+v", got, want)
+	}
+
+	c.advance(60 * time.Second)
+	if s.Control().Active {
+		t.Fatal("Active = true 60 s after the heartbeat, want false")
 	}
 }
 
