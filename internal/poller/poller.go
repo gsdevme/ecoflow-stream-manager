@@ -9,9 +9,18 @@
 // [DialFunc] and never imports the Modbus client; it recognises a Modbus
 // exception through [stream.ExceptionCode]. Time comes from the
 // time package directly, which testing/synctest fakes in tests.
+//
+// With a [Controller] (Options.Control), the poller also applies the plan to
+// the device over the same one connection: it reconciles the control
+// registers inside its poll loop, reading the control point and battery
+// target before any write, and publishes the reconcile status in each
+// snapshot. It sees the plan only through [Controller] and the write only
+// through [RegisterWriter], asserted on each connection, so it still imports
+// neither the control package nor the Modbus client.
 package poller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +58,12 @@ type Options struct {
 	Pace time.Duration
 	// Log receives the poller's log lines; nil discards them.
 	Log *slog.Logger
+	// Control is the plan to apply; nil means control off, and the poller
+	// then never writes and never reads the control registers on its own.
+	Control Controller
+	// Heartbeat is the heartbeat interval while holding; zero means
+	// [DefaultHeartbeat]. It must not be negative.
+	Heartbeat time.Duration
 }
 
 // tierCount is the number of tiers the poller schedules.
@@ -113,6 +128,11 @@ type Poller struct {
 	attempts   int
 	obs        observer
 
+	ctl               Controller
+	mem               memory
+	control           telemetry.Control
+	cannotWriteLogged bool
+
 	snap atomic.Pointer[telemetry.Snapshot]
 }
 
@@ -122,7 +142,9 @@ type Poller struct {
 // plan block whose tier the poller does not schedule. A Pace too long for
 // the fast pass to fit its interval is refused with the shortest workable
 // FastInterval; the error also names POLL_PACE and POLL_FAST_INTERVAL, the
-// variables those options come from in serve.
+// variables those options come from in serve. With control on, the
+// reconcile status starts as releasing, since a release is owed until a
+// read shows the control point 0.
 func New(opts Options) (*Poller, error) {
 	switch {
 	case opts.Dial == nil:
@@ -133,6 +155,8 @@ func New(opts Options) (*Poller, error) {
 		return nil, fmt.Errorf("poller: SlowInterval %v is below FastInterval %v", opts.SlowInterval, opts.FastInterval)
 	case opts.Pace < 0:
 		return nil, fmt.Errorf("poller: Pace %v is negative", opts.Pace)
+	case opts.Heartbeat < 0:
+		return nil, fmt.Errorf("poller: Heartbeat %v is negative", opts.Heartbeat)
 	}
 	plan, err := stream.PollPlan()
 	if err != nil {
@@ -152,6 +176,15 @@ func New(opts Options) (*Poller, error) {
 		identityOK: make(map[uint16]bool),
 		obs:        newObserver(),
 		link:       telemetry.Link{State: telemetry.LinkConnecting, Since: time.Now()},
+		ctl:        opts.Control,
+		mem: memory{
+			releaseOwed: true,
+			owedReason:  telemetry.ReleaseStartUp,
+			heartbeat:   cmp.Or(opts.Heartbeat, DefaultHeartbeat),
+		},
+	}
+	if p.ctl != nil {
+		p.control = telemetry.Control{Enabled: true, State: telemetry.ControlReleasing, Since: p.link.Since}
 	}
 	for _, b := range plan {
 		i, ok := tierIndex(b.Tier)
@@ -212,6 +245,7 @@ func (p *Poller) publish() {
 		IdentityRead: p.identityRead(),
 		DeviceID:     p.table.DeviceID(),
 		Link:         p.link,
+		Control:      p.control,
 		Minutes:      p.obs.minutes,
 		Oddities:     p.obs.odd.Recent(),
 	})

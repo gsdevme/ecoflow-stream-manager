@@ -160,3 +160,17 @@ func TestSourceRows(t *testing.T) {
 		t.Errorf("SourceRows of a stray pointer = %v, want none", names(got))
 	}
 }
+
+func TestReleaseReasons(t *testing.T) {
+	want := []telemetry.ReleaseReason{
+		"window_ended", "plan_changed", "start_up", "stale_override", "fault", "target_not_held", "shutdown",
+	}
+	got := telemetry.ReleaseReasons()
+	if !slices.Equal(got, want) {
+		t.Fatalf("ReleaseReasons() = %v, want %v", got, want)
+	}
+	got[0] = "changed"
+	if again := telemetry.ReleaseReasons(); !slices.Equal(again, want) {
+		t.Errorf("ReleaseReasons() after modifying an earlier result = %v, want a fresh %v", again, want)
+	}
+}

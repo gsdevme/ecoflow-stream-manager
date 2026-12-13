@@ -105,6 +105,99 @@ type MinuteBucket struct {
 	Failures int
 }
 
+// The reconcile states of [Control.State].
+const (
+	// ControlOff is control disabled, or a connection that cannot write.
+	ControlOff = "off"
+	// ControlIdle is no hold wanted with the control point read back as 0,
+	// or nothing owed.
+	ControlIdle = "idle"
+	// ControlHolding is a hold wanted: taking, holding, repairing or
+	// retrying.
+	ControlHolding = "holding"
+	// ControlReleasing is a release owed: the control point not yet read
+	// back as 0, including at start-up.
+	ControlReleasing = "releasing"
+	// ControlFault is the current window after three consecutive failed
+	// writes.
+	ControlFault = "fault"
+)
+
+// Control is the poller's reconcile status. The zero Control means control
+// is off; it is not part of the typed core.
+type Control struct {
+	// Enabled is true when the poller has a controller.
+	Enabled bool
+	// State is one of the Control* states, Reason a short explanation where
+	// the state needs one ("" otherwise), and Since when State was entered.
+	State, Reason string
+	Since         time.Time
+
+	// PointRead and TargetRead are the control point and battery target the
+	// last control read returned, and ReadAt when; zero ReadAt means never
+	// read.
+	PointRead, TargetRead int64
+	ReadAt                time.Time
+
+	// WantHold, WantTargetW and Until are what the plan wanted at the last
+	// decision: whether to hold, the battery target in watts and the active
+	// window's end.
+	WantHold    bool
+	WantTargetW int64
+	Until       time.Time
+
+	// LastHeartbeat is when the last heartbeat was acknowledged, and
+	// Heartbeats how many have been since process start.
+	LastHeartbeat time.Time
+	Heartbeats    int
+
+	// Writes counts every write sent, WriteFailures those that failed, and
+	// Streak the consecutive failures; LastError and LastErrorAt describe the
+	// last failure.
+	Writes, WriteFailures int
+	Streak                int
+	LastError             string
+	LastErrorAt           time.Time
+
+	// LastReleaseReason and LastReleaseAt describe the last acknowledged
+	// release; the reason is "" until the first release.
+	LastReleaseReason ReleaseReason
+	LastReleaseAt     time.Time
+}
+
+// ReleaseReason is why the poller wrote the control point to 0.
+type ReleaseReason string
+
+// The release reasons, in the order [ReleaseReasons] gives them.
+const (
+	// ReleaseWindowEnded is the active window ending with no window holding.
+	ReleaseWindowEnded ReleaseReason = "window_ended"
+	// ReleasePlanChanged is a new plan or a cancel leaving no window holding.
+	ReleasePlanChanged ReleaseReason = "plan_changed"
+	// ReleaseStartUp is the first cycle of the process finding a non-zero
+	// control point.
+	ReleaseStartUp ReleaseReason = "start_up"
+	// ReleaseStaleOverride is the first cycle after a reconnect finding
+	// registers that do not match what the plan wants now.
+	ReleaseStaleOverride ReleaseReason = "stale_override"
+	// ReleaseFault is the third consecutive failed write.
+	ReleaseFault ReleaseReason = "fault"
+	// ReleaseTargetNotHeld is the device changing the target past the
+	// rewrite cap.
+	ReleaseTargetNotHeld ReleaseReason = "target_not_held"
+	// ReleaseShutdown is the context ending.
+	ReleaseShutdown ReleaseReason = "shutdown"
+)
+
+// ReleaseReasons returns every release reason in a fixed order, as a new
+// slice on each call. It is the one list of the reasons.
+func ReleaseReasons() []ReleaseReason {
+	return []ReleaseReason{
+		ReleaseWindowEnded, ReleasePlanChanged, ReleaseStartUp, ReleaseStaleOverride,
+		ReleaseFault, ReleaseTargetNotHeld, ReleaseShutdown,
+	}
+}
+
 // Snapshot is everything the poller knows at one moment. It is immutable once
 // published: consumers may read it from any goroutine and must not modify
 // it.
@@ -124,6 +217,9 @@ type Snapshot struct {
 	// only form of the serial a snapshot carries besides the masked raw row.
 	DeviceID string
 	Link     Link
+	// Control is the poller's reconcile status; zero when control is off.
+	// It is not part of the typed core.
+	Control Control
 	// Minutes is indexed by the UTC minute past the hour of the request
 	// start.
 	Minutes  [60]MinuteBucket
