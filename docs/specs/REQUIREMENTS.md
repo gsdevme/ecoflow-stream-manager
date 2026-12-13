@@ -43,6 +43,7 @@ this file in the same change as the behaviour.
 - **REQ-SC-16** release-please uses the `go` release type for the repository root, makes `0.1.0` the first release, bumps the minor version for breaking changes while below `1.0.0`, and titles its Release PR `build: release <version>`. → `release-please-config.json`
 - **REQ-SC-17** `buildinfo.Version` is `dev` unless the linker sets it with `-X github.com/gsdevme/ecoflow-stream-manager/internal/buildinfo.Version=<v>`, and an empty stamp also reads `dev`; `make build` and the `Dockerfile` set it from `VERSION`. → `internal/buildinfo/buildinfo.go`
 - **REQ-SC-18** `make test-mqtt` runs the real-broker tests of `internal/mqtt` uncached and fails unless `MQTT_TEST_BROKER_URL` is set; `make test` skips them. → `Makefile`
+- **REQ-SC-19** An architecture test enforces the internal package import table of `docs/specs/08-device-control.md` on every non-test file, failing on a package missing from the table. → `internal/archtest/imports_test.go`
 
 ## CF — Configuration
 
