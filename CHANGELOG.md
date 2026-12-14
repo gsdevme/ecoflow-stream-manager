@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0](https://github.com/gsdevme/ecoflow-stream-manager/compare/v0.3.0...v0.4.0) (2026-12-14)
+
+
+### Features
+
+* **control:** plan model, validation and atomic store ([1020bc0](https://github.com/gsdevme/ecoflow-stream-manager/commit/1020bc076fc32c5ee865a9ad4c4a7820dcd825cb))
+* **homeassistant:** control entities, button and json attributes ([cbaee6a](https://github.com/gsdevme/ecoflow-stream-manager/commit/cbaee6a19c82cc74f1a2e30a12d92954c2bfd9c9))
+* **mockdevice:** add exclusive-client mode and standalone mock-device command ([5f491de](https://github.com/gsdevme/ecoflow-stream-manager/commit/5f491de9f5b8a96e047dd35ddcba6bcde6344012))
+* **mockdevice:** simulate control point, watchdog and power ramp ([b450d46](https://github.com/gsdevme/ecoflow-stream-manager/commit/b450d46a43507cb8136e3dbaed365bf075af4b2b))
+* **modbus:** add function 06 single-register write ([391133e](https://github.com/gsdevme/ecoflow-stream-manager/commit/391133e2f560729a2050773479bc14539d0750d8))
+* **mqtt:** subscribe on every connection and deliver inbound messages ([a39ecb6](https://github.com/gsdevme/ecoflow-stream-manager/commit/a39ecb6019a9fa05fbeb2290dac0dc0189053e46))
+* **poller:** bound control writes and release on failure and shutdown ([0ddd3ed](https://github.com/gsdevme/ecoflow-stream-manager/commit/0ddd3ed3aa0acd853ec67f3b3a14d9cba1a9b807))
+* **poller:** reconcile control registers in the poll loop ([5f79e03](https://github.com/gsdevme/ecoflow-stream-manager/commit/5f79e032eaca4eb56333a31533f15d939cce6cd4))
+* **server:** control section on the status page ([0d72e91](https://github.com/gsdevme/ecoflow-stream-manager/commit/0d72e91d7634820329cfa981b7c34f661840955e))
+* **serve:** wire device control behind CONTROL_ENABLED ([9723a93](https://github.com/gsdevme/ecoflow-stream-manager/commit/9723a93307a87411c8c26621a6a06e12919599ec))
+
 ## [0.3.0](https://github.com/gsdevme/ecoflow-stream-manager/compare/v0.2.0...v0.3.0) (2026-12-09)
 
 
